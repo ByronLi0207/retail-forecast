@@ -3,7 +3,7 @@ message: "If you use this software, please cite it and attribute the source data
 title: "Retail Forecast"
 type: software
 authors:
-  - name: "{{AUTHOR}}"
+  - name: "ByronLi0207"
 version: "0.1.0"
 license: MIT
 references:

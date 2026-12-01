@@ -191,7 +191,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
 
     pdf = canvas.Canvas(str(path), pagesize=letter, invariant=1)
     pdf.setTitle("Retail Forecast | Executive Summary")
-    pdf.setAuthor("{{AUTHOR}}")
+    pdf.setAuthor("ByronLi0207")
     dates = f"{summary['test_start']} to {summary['test_end']} (week starts)"
     cohort = f"{summary['training_skus']:,} modeled SKUs"
     if summary.get("clean_skus") is not None:
