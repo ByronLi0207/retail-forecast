@@ -12,10 +12,12 @@ ARTIFACTS = (
     "forecasts.csv",
     "index.html",
     "metrics.csv",
+    "order_ready.csv",
     "policy_frontier.csv",
     "purchase_plan.csv",
     "run_audit.json",
     "snapshot.json",
+    "stock_exclusions.csv",
     "weekly_sales.parquet",
 )
 

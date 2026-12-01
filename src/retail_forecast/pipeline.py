@@ -19,7 +19,7 @@ from .forecast import NOMINAL_COVERAGE, run_forecast
 from .inventory import PLANNING_POLICIES, SERVICE_QUANTILES, run_inventory
 from .publish import publish_run
 from .report import write_report
-from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive, sha256_file
+from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,8 @@ class RunSettings:
 
 
 REVIEW_ZERO_WEEKS = 8
+MIN_PROTECTION_ORIGINS = 4
+STOCK_EXCLUSION_COLUMNS = ["sku", "source", "week", "reason"]
 
 
 def _validate_settings(settings: RunSettings) -> None:
@@ -60,38 +62,52 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks):
         "inbound_rows": 0,
         "eligible_inbound_units": 0,
         "inbound_units_after_protection": 0,
+        "unmatched_rows": 0,
     }
     if stock is None:
-        return None, audit
-    outside = sorted(set(stock["sku"]) - set(prepared.catalog["sku"]))
-    if outside:
-        reasons = prepared.exclusions.set_index("sku")["reason"]
-        details = ", ".join(f"{sku} ({reasons.get(sku, 'not_in_sales')})" for sku in outside[:10])
-        raise ValueError(f"Inventory contains {len(outside)} SKUs outside the modeled cohort. First entries: {details}.")
+        return None, audit, pd.DataFrame(columns=STOCK_EXCLUSION_COLUMNS)
     if stock["as_of"].ne(origin).any():
         raise ValueError(f"Inventory as_of dates must match the forecast review week, {origin.date().isoformat()}.")
+    modeled = set(prepared.catalog["sku"])
+    reasons = prepared.exclusions.set_index("sku")["reason"]
+    excluded = [_unmatched_stock(stock, modeled, reasons, "inventory", "as_of")]
+    audit["inventory_rows"] = len(stock)
+    stock = stock.loc[stock["sku"].isin(modeled)].copy()
     stock = stock.assign(on_order=0, inbound_after_protection=0)
     if inbound is not None:
+        if inbound["due_week"].le(origin).any():
+            raise ValueError("Inbound is due after the forecast review. Reconcile arrivals due on or before that Monday.")
+        excluded.append(_unmatched_stock(inbound, modeled, reasons, "inbound", "due_week"))
+        audit["inbound_rows"] = len(inbound)
+        inbound = inbound.loc[inbound["sku"].isin(modeled)]
         no_stock = sorted(set(inbound["sku"]) - set(stock["sku"]))
         if no_stock:
             raise ValueError(f"Inbound requires dated inventory for these SKUs: {', '.join(no_stock[:10])}.")
-        if inbound["due_week"].le(origin).any():
-            raise ValueError("Inbound is due after the forecast review. Reconcile arrivals due on or before that Monday.")
         qualifies = inbound["due_week"].lt(close)
         eligible = inbound.loc[qualifies].groupby("sku", observed=True)["units"].sum()
         later = inbound.loc[~qualifies].groupby("sku", observed=True)["units"].sum()
         stock["on_order"] = stock["sku"].map(eligible).fillna(0).astype(int)
         stock["inbound_after_protection"] = stock["sku"].map(later).fillna(0).astype(int)
         audit.update(
-            inbound_rows=len(inbound),
             eligible_inbound_units=int(eligible.sum()),
             inbound_units_after_protection=int(later.sum()),
         )
-    audit.update(inventory_as_of=origin.date().isoformat() if len(stock) else None, inventory_rows=len(stock))
-    return stock, audit
+    unmatched = pd.concat(excluded, ignore_index=True).sort_values(["source", "sku", "week"])
+    audit.update(inventory_as_of=origin.date().isoformat() if len(stock) else None, unmatched_rows=len(unmatched))
+    return stock, audit, unmatched
 
 
-def _attach_review(prepared, inventory, stock):
+def _unmatched_stock(frame, modeled, reasons, source, date_column):
+    outside = frame.loc[~frame["sku"].isin(modeled)]
+    return pd.DataFrame({
+        "sku": outside["sku"],
+        "source": source,
+        "week": outside[date_column].dt.strftime("%Y-%m-%d"),
+        "reason": outside["sku"].map(reasons).fillna("not_in_sales"),
+    }, columns=STOCK_EXCLUSION_COLUMNS)
+
+
+def _attach_review(prepared, forecast, inventory, stock):
     panel = prepared.panel
     trailing = panel.groupby("sku", sort=False)["zero_sales_run_weeks"].last()
     last_sale = panel.loc[panel["units"].gt(0)].groupby("sku")["week"].max().dt.strftime("%Y-%m-%d")
@@ -109,6 +125,24 @@ def _attach_review(prepared, inventory, stock):
     plan["review_required"] = plan["zero_sales_weeks"].ge(REVIEW_ZERO_WEEKS)
     plan["review_reason"] = None
     plan.loc[plan["review_required"], "review_reason"] = "Confirm item activity and availability before ordering."
+    policy_forecasts = forecast.current.loc[forecast.current["model"].eq(inventory.settings["planning_model"])]
+    evidence = policy_forecasts.set_index("sku")
+    counts = plan["sku"].map(evidence["protection_calibration_n"]).fillna(0).astype(int)
+    origins = plan["sku"].map(evidence["protection_calibration_weeks"]).fillna(0).astype(int)
+    q = inventory.settings["service_quantile"]
+    enough = [weeks >= MIN_PROTECTION_ORIGINS and math.ceil((count + 1) * q) <= count
+              for weeks, count in zip(origins, counts)]
+    plan["hold_reasons"] = [
+        [reason for reason, applies in (
+            ("assumed_stock", source != "provided"),
+            ("activity_review", needs_review),
+            ("thin_calibration", not enough_evidence),
+        ) if applies]
+        for source, needs_review, enough_evidence in zip(plan["inventory_source"], plan["review_required"], enough)
+    ]
+    ready = plan["hold_reasons"].map(len).eq(0)
+    plan["order_status"] = ready.map({True: "ready_for_approval", False: "hold"})
+    plan["order_ready_quantity"] = plan["order_quantity"].astype("Int64").where(ready)
     return plan
 
 
@@ -120,7 +154,7 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def _make_payload(prepared, forecast, inventory, plan, *, custom_sales: bool) -> dict:
+def _make_payload(prepared, forecast, inventory, plan, stock_audit, *, custom_sales: bool) -> dict:
     settings = inventory.settings
     summary = {
         "dataset": "Retailer weekly sales" if custom_sales else "UCI Online Retail II",
@@ -129,9 +163,13 @@ def _make_payload(prepared, forecast, inventory, plan, *, custom_sales: bool) ->
         "clean_skus": prepared.audit["clean_merchandise_skus"],
         "review_skus": int(plan["review_required"].sum()),
         "review_zero_weeks": REVIEW_ZERO_WEEKS,
+        "minimum_protection_origins": MIN_PROTECTION_ORIGINS,
+        "held_skus": int(plan["order_status"].eq("hold").sum()),
+        "unmatched_stock_rows": stock_audit["unmatched_rows"],
         "test_start": settings["start_week"],
         "test_end": settings["end_week"],
         "forecast_week": settings["current_week"],
+        "protection_end_exclusive": stock_audit["protection_end_exclusive"],
         "selection_end": prepared.audit["selection_end"],
         "model": forecast.model,
         "planning_policy": settings["planning_policy"],
@@ -183,6 +221,7 @@ def run_pipeline(
     provided = read_inventory(inventory_path) if inventory_path else None
     inbound = read_inbound(inbound_path) if inbound_path else None
     availability = read_availability(availability_path) if availability_path else None
+    csv_inputs = {"inventory": provided, "inbound": inbound, "availability": availability}
     options = {
         "calibration_weeks": settings.calibration_weeks,
         "test_weeks": settings.test_weeks,
@@ -192,7 +231,8 @@ def run_pipeline(
     if weekly_sales_path is not None:
         weekly = read_weekly_sales(weekly_sales_path)
         prepared = prepare_weekly_sales(weekly, **options)
-        source = {"dataset_url": None, "weekly_csv_sha256": sha256_file(weekly_sales_path)}
+        source = {"dataset_url": None, "weekly_csv_sha256": weekly.attrs["sha256"]}
+        csv_inputs["sales"] = weekly
     else:
         archive = get_archive(cache)
         prepared = None
@@ -205,7 +245,7 @@ def run_pipeline(
                 workbook = extract_workbook(archive, stage)
                 prepared = prepare_data(read_workbook(workbook), **options)
                 workbook.unlink()
-            stock, stock_audit = _stock_inputs(prepared, provided, inbound, settings.lead_weeks)
+            stock, stock_audit, unmatched = _stock_inputs(prepared, provided, inbound, settings.lead_weeks)
             forecast = run_forecast(
                 prepared.panel,
                 calibration_weeks=settings.calibration_weeks,
@@ -221,8 +261,10 @@ def run_pipeline(
                 inventory=stock,
                 planning_policy=settings.planning_policy,
             )
-            plan = _attach_review(prepared, inventory, stock)
-            payload = _make_payload(prepared, forecast, inventory, plan, custom_sales=weekly_sales_path is not None)
+            plan = _attach_review(prepared, forecast, inventory, stock)
+            payload = _make_payload(prepared, forecast, inventory, plan, stock_audit, custom_sales=weekly_sales_path is not None)
+            queue = plan.loc[plan["order_ready_quantity"].gt(0), ["sku", "order_ready_quantity"]].copy()
+            queue.insert(1, "review_week", payload["summary"]["forecast_week"])
             audit = {
                 "software_version": __version__,
                 **source,
@@ -230,9 +272,13 @@ def run_pipeline(
                 "forecast": forecast.diagnostics,
                 "replenishment": inventory.settings,
                 "stock_inputs": stock_audit,
+                "pilot_input_sha256": {key: frame.attrs["sha256"] for key, frame in csv_inputs.items() if frame is not None},
                 "order_review": {
                     "zero_sales_weeks_threshold": REVIEW_ZERO_WEEKS,
                     "skus_requiring_review": payload["summary"]["review_skus"],
+                    "minimum_protection_origins": MIN_PROTECTION_ORIGINS,
+                    "skus_held": payload["summary"]["held_skus"],
+                    "rows_ready_for_approval": len(queue),
                 },
             }
             prepared.panel.to_parquet(stage / "weekly_sales.parquet", index=False)
@@ -240,7 +286,9 @@ def run_pipeline(
             forecast.current.to_csv(stage / "forecasts.csv", index=False, float_format="%.10g")
             forecast.metrics.to_csv(stage / "metrics.csv", index=False, float_format="%.10g")
             inventory.policies.to_csv(stage / "policy_frontier.csv", index=False, float_format="%.10g")
-            plan.to_csv(stage / "purchase_plan.csv", index=False)
+            plan.assign(hold_reasons=plan["hold_reasons"].map(json.dumps)).to_csv(stage / "purchase_plan.csv", index=False)
+            queue.to_csv(stage / "order_ready.csv", index=False)
+            unmatched.to_csv(stage / "stock_exclusions.csv", index=False)
             prepared.exclusions.to_csv(stage / "cohort_exclusions.csv", index=False)
             _write_json(stage / "run_audit.json", audit)
             _write_json(stage / "snapshot.json", payload)

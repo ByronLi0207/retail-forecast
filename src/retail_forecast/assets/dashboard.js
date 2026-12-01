@@ -33,6 +33,13 @@ const policyNames = {
   buffered_baseline: "Buffered 4-week baseline",
   forecast: "Forecast policy"
 };
+const holdNames = {
+  assumed_stock: "Assumed stock",
+  activity_review: "Activity review required",
+  thin_calibration: "Thin calibration history",
+  what_if: "What-if inventory",
+  unverified_snapshot: "Unverified snapshot"
+};
 
 function format(value, formatter = number) {
   return Number.isFinite(value) ? formatter.format(value) : dash;
@@ -202,26 +209,49 @@ function policyLabel(item) {
 const select = $("sku-select");
 const search = $("sku-search");
 const catalog = new Map(skus.map(product => [String(product.sku), product]));
-const inventoryFields = [$("on-hand"), $("on-order")];
+const inventoryFields = [
+  {input: $("on-hand"), label: "On hand", limit: 999_999_999},
+  {input: $("on-order"), label: "Inbound", limit: 3_999_999_996}
+];
 let inventorySku = null;
+let inventoryIsTrial = false;
 
 function updateOrder() {
   const product = catalog.get(select.value);
   if (!product) return;
-  for (const input of inventoryFields) {
-    input.setAttribute("aria-invalid", String(!input.validity.valid));
-  }
-  const valid = inventoryFields.every(input => input.validity.valid);
-  const [onHand, inbound] = inventoryFields.map(input => Number(input.value));
-  const order = valid ? Math.max(0, product.target_stock - onHand - inbound) : null;
-  write("order-quantity", format(order, integer));
+  const errors = [];
+  const [onHand, inbound] = inventoryFields.map(({input, label, limit}) => {
+    const amount = Number(input.value);
+    const invalid = !input.validity.valid || amount > limit;
+    input.setAttribute("aria-invalid", String(invalid));
+    if (invalid) errors.push(`${label} must be a whole number from 0 to ${format(limit, integer)}.`);
+    return amount;
+  });
+  const valid = errors.length === 0;
+  const order = !inventoryIsTrial && Number.isSafeInteger(product.order_quantity)
+    ? product.order_quantity
+    : Math.max(0, product.target_stock - onHand - inbound);
+  const ready = !inventoryIsTrial && valid && product.order_status === "ready_for_approval"
+    && Number.isSafeInteger(product.order_ready_quantity);
+  const reasons = new Set(Array.isArray(product.hold_reasons) ? product.hold_reasons : []);
+  if (!product.order_status || (!ready && !inventoryIsTrial && !reasons.size)) reasons.add("unverified_snapshot");
+  if (inventoryIsTrial) reasons.add("what_if");
+  const status = $("order-status");
+  status.dataset.status = ready ? "ready_for_approval" : "hold";
+  status.textContent = ready ? "Ready for approval" : "On hold";
+  write("order-heading", ready ? "Suggested purchase order" : "Indicative order quantity");
+  $("hold-reasons").hidden = ready;
+  write("hold-reasons", [...reasons].map(reason => name(reason, holdNames)).join(" / "));
+  write("order-ready-quantity", format(ready ? product.order_ready_quantity : null, integer));
+  write("order-quantity", format(valid ? order : null, integer));
   $("order-units").hidden = !valid;
-  write("inventory-error", valid ? "" : "Enter whole numbers from 0 to 999,999,999.");
+  write("inventory-error", errors.join(" "));
 }
 
 function resetInventory() {
   const product = catalog.get(select.value);
   if (!product) return;
+  inventoryIsTrial = false;
   $("on-hand").value = product.on_hand;
   $("on-order").value = product.on_order;
   updateOrder();
@@ -243,7 +273,6 @@ function renderProduct() {
   const inactive = format(product.zero_sales_weeks, integer);
   write("product-activity", `${lastSale} | ${inactive} trailing zero-sales ${product.zero_sales_weeks === 1 ? "week" : "weeks"}`);
   $("order-review").hidden = !product.review_required;
-  write("order-heading", product.review_required ? "Indicative order quantity" : "Suggested purchase order");
   write("review-reason", product.review_reason || "Confirm the SKU is active and available before ordering.");
   write("point-value", `${format(product.point)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
@@ -338,7 +367,7 @@ function renderMetrics() {
       name(item.model, modelNames), format(item.n, integer), format(item.wape, percent),
       format(item.mase, decimal), format(item.coverage, percent),
       format(item.above_upper, percent), format(item.n_intervals, integer), format(item.mean_width)
-    ], item.model === summary.model);
+    ], item.model === (summary.planning_model || summary.model));
   }
 }
 
@@ -352,12 +381,18 @@ if (skus.length) {
   const flagged = Number.isFinite(summary.review_skus) ? ` ${format(summary.review_skus, integer)} SKUs flagged for review.` : "";
   write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}`);
   const protection = summary.lead_weeks + summary.review_weeks;
-  write("inbound-rule", Number.isFinite(protection)
-    ? `Count only inbound due within ${protection} weeks.`
-    : "Count only inbound due within the protection window.");
+  const cutoff = summary.forecast_week && summary.protection_end_exclusive
+    ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`
+    : Number.isFinite(protection) ? `Count only inbound due within ${protection} weeks.` : "Count only eligible inbound.";
+  write("inbound-rule", cutoff);
   search.addEventListener("input", filterCatalog);
   select.addEventListener("change", renderProduct);
-  for (const input of inventoryFields) input.addEventListener("input", updateOrder);
+  for (const {input} of inventoryFields) {
+    input.addEventListener("input", () => {
+      inventoryIsTrial = true;
+      updateOrder();
+    });
+  }
   $("inventory-reset").addEventListener("click", resetInventory);
   filterCatalog();
 }
@@ -370,7 +405,7 @@ if (policies.length) {
 }
 if (metrics.length) {
   $("evaluation").hidden = false;
-  write("evaluation-period", `Rolling backtest. ${period}`);
+  write("evaluation-period", `Rolling backtest. ${period} The configured planning model is highlighted.`);
   write("metric-note", `WAPE is total absolute error divided by total observed units. MASE scales absolute error by each SKU's historical naive error. Coverage and upper misses use SKU-weeks with valid ${format(summary.interval_level, percent)} interval bounds. Mean interval width is in units.`);
   const dropdown = $("evaluation-segment");
   for (const segment of new Set(metrics.map(item => item.segment))) {

@@ -64,7 +64,9 @@ def main(argv=None):
     print(f"Modeled {summary['training_skus']} SKUs. Rolling test: {summary['test_start']} to {summary['test_end']}.")
     print(f"Selected {summary['model']}; empirical 90% interval coverage: {coverage_label}.")
     print(f"Purchase plan: {summary['planning_model']}, Q{100 * summary['service_quantile']:.0f}. "
-          f"{summary['review_skus']} SKUs require activity review.")
+          f"{summary['review_skus']} activity flags, {summary['held_skus']} SKUs held from approval.")
+    if summary["unmatched_stock_rows"]:
+        print(f"Reconcile {summary['unmatched_stock_rows']} unmatched stock rows in stock_exclusions.csv.")
     print(f"Forecast week {summary['forecast_week']}. Dashboard and handover available in {arguments.output}.")
 
 

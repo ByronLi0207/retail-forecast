@@ -1,4 +1,5 @@
 import runpy
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from reportlab.pdfgen.canvas import Canvas
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+RELEASE = SCRIPTS.parent
 
 
 def test_artifact_comparison_tolerates_roundoff_and_rejects_different_counts():
@@ -39,6 +41,20 @@ def test_pdf_comparison_ignores_document_metadata_and_detects_changed_figures(tm
     compare(payload(same_text), payload(expected), "executive-summary.pdf")
     with pytest.raises(AssertionError, match=r"executive-summary\.pdf\[0\]"):
         compare(payload(changed), payload(expected), "executive-summary.pdf")
+
+
+def test_readme_comparison_rejects_stale_headline_wape():
+    checks = runpy.run_path(str(SCRIPTS / "check_outputs.py"))
+    data = checks["dashboard_data"]((RELEASE / "docs/index.html").read_text(encoding="utf-8"))
+    calendar = json.loads((RELEASE / "deliverables/calendar-block-validation.json").read_text(encoding="utf-8"))
+    readme = (RELEASE / "README.md").read_text(encoding="utf-8")
+    compare = checks["check_readme_headlines"]
+    compare(readme, data, calendar)
+    selected = next(row for row in data["metrics"] if row["segment"] == "all" and row["model"] == data["summary"]["model"])
+    stale = readme.replace(f"**{selected['wape']:.1%} WAPE**", "**0.0% WAPE**", 1)
+    assert stale != readme
+    with pytest.raises(AssertionError, match="selected WAPE"):
+        compare(stale, data, calendar)
 
 
 def test_workstation_paths_and_credentials_in_other_reachable_branch_are_redacted(tmp_path):
@@ -84,3 +100,15 @@ def test_audit_scans_generated_artifact_behind_current_pointer(tmp_path, monkeyp
     (output / "snapshot.json").symlink_to("current/snapshot.json")
     _, totals = audit_module["audit"](audit_module["worktree_records"](output), ["confidential marker"])
     assert totals["private terms"] == 1
+
+
+def test_audit_decodes_escaped_dashboard_data_before_scanning(capsys):
+    audit = runpy.run_path(str(SCRIPTS / "release_audit.py"))["audit"]
+    private_term = "confidential marker"
+    escaped = "".join(f"\\u{ord(character):04x}" for character in chr(0x4E00) + private_term)
+    script = '<script ' + 'id="run-data" type="application/json">'
+    html = f'<!doctype html><html>{script}{{"item":"{escaped}"}}</script></html>'
+    assert html.isascii() and private_term not in html
+    _, totals = audit([("history blob placeholder", "", html.encode("ascii"))], [private_term])
+    assert totals["CJK characters"] == 1 and totals["private terms"] == 1
+    assert private_term not in capsys.readouterr().err

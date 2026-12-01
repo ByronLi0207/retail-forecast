@@ -21,6 +21,7 @@
     "clean_merchandise_skus": 4675,
     "modeled_skus": 240,
     "verified_unavailable_rows": 0,
+    "availability_screen": "none",
     "quarantined_skus": 0,
     "excluded_skus": 4435,
     "exclusions_by_reason": {
@@ -497,10 +498,15 @@
     "inventory_rows": 0,
     "inbound_rows": 0,
     "eligible_inbound_units": 0,
-    "inbound_units_after_protection": 0
+    "inbound_units_after_protection": 0,
+    "unmatched_rows": 0
   },
+  "pilot_input_sha256": {},
   "order_review": {
     "zero_sales_weeks_threshold": 8,
-    "skus_requiring_review": 62
+    "skus_requiring_review": 62,
+    "minimum_protection_origins": 4,
+    "skus_held": 240,
+    "rows_ready_for_approval": 0
   }
 }

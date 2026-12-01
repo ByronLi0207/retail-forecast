@@ -45,7 +45,9 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 | File in `build/` | What to check |
 | --- | --- |
 | `index.html` | Open in a browser for model comparisons, the holding cost versus lost-units frontier, dated SKU history, and order recommendations. |
-| `purchase_plan.csv` | Check the planning method, inventory date and source, eligible inbound, last sale week, `review_required`, and the indicative order quantity. |
+| `purchase_plan.csv` | Check method, inventory date, eligible receipts, activity, calculation, approval status and hold reasons. |
+| `order_ready.csv` | Review the dated queue of positive quantities eligible for human approval. The file may contain only its header. |
+| `stock_exclusions.csv` | Reconcile inventory and inbound rows outside the modeled cohort. The record gives SKU, source, week and reason. |
 | `cohort_exclusions.csv` | Check each excluded SKU and its reason. Reasons cover too few positive training weeks, first sales after the early training window, the segment cap and confirmed unavailability. |
 | `policy_frontier.csv` | Compare the plain four-week mean with its six buffered quantiles and the selected forecasting model's six buffered quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
 | `metrics.csv` | Compare MASE, WAPE, and realized prediction interval coverage by model and demand segment. A blank metric indicates an undefined denominator. |
@@ -60,9 +62,9 @@ Start the frontier review with both lost-unit rate and holding cost. The lost-un
 
 ## Supply inventory and availability inputs
 
-Supply `--inventory` with exactly `sku,as_of,on_hand`. Each modeled SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply `--inbound` with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Quantities are nonnegative whole units of up to nine digits. The batch rejects undated stock and receipts due on or before review. Its error identifies the first inventory codes outside the modeled cohort and why they were excluded.
+Supply `--inventory` with exactly `sku,as_of,on_hand`. Each SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply `--inbound` with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Per-row quantities are nonnegative whole units of up to nine digits. The batch rejects undated stock and receipts due on or before review. For a full inventory upload, reconcile extra rows in `stock_exclusions.csv`. Inbound for each modeled SKU needs a dated stock row.
 
-Only inbound due after review and before the protection window ends reduces the suggested order. The plan exposes later receipts in `inbound_after_protection`. Receipts require a dated stock row for the same SKU. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound.
+Only inbound due strictly after review and strictly before the exclusive protection end reduces the suggested order. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
 
 ```bash
 uv run --locked retail-forecast run \
@@ -73,9 +75,11 @@ uv run --locked retail-forecast run \
   --planning-method buffered-mean --service-quantile 0.90
 ```
 
-For that example, the review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the protection cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. If `review_required` is true, confirm item activity and availability before ordering. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week. Confirm supplier lead times, arrivals, pack sizes and minimums before placing orders.
+For that example, the review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the exclusive cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week.
 
-The source records observed transactions. A zero-sales week has unknown availability unless it is independently verified. Enter confirmed unavailable SKU-weeks in a separate CSV with exactly `sku,week`. Week values are Mondays in `YYYY-MM-DD` format. The run quarantines a selected SKU if any of its modeled weeks is listed. Check `preparation.quarantined_skus` in the audit and compare scenarios with the same cohort.
+Use `order_ready.csv` as the queue for a buyer to review and approve. It contains positive quantities from plans with dated provided stock, no activity hold, and sufficient protection calibration. The selected policy needs at least four distinct settled forecast origins. For `n` residuals at target probability `q`, the finite-sample rank `ceil((n + 1) * q)` must fit within the pool. This is an evidence floor for the purchasing export. The advisory calculation remains visible when the evidence floor fails. Before approving an order, confirm supplier timing, availability, pack sizes and minimums.
+
+The source records observed transactions. A zero-sales week has unknown availability unless it is independently verified. Enter confirmed unavailable SKU-weeks in a separate CSV with exactly `sku,week`. Use known sales SKUs and Mondays within the full sales calendar. The batch names unrecognized codes or dates outside that calendar. The whole-calendar exclusion is recorded as retrospective in the audit. Check `preparation.quarantined_skus` and compare scenarios with the same cohort.
 
 ```bash
 uv run --locked retail-forecast run \
@@ -103,7 +107,7 @@ curl -fsS "http://127.0.0.1:8000/v1/skus/$sku?on_hand=24&on_order=12"
 
 The API reloads a successfully replaced snapshot at the same path. Start it with a different path to serve a separate scenario. The static dashboard opens directly from `build/index.html`. The published-demo entry point is `docs/index.html` and can be hosted on GitHub Pages as static content.
 
-In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts. It retains the sales activity and review fields when inventory counts are overridden.
+In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. The on-hand limit is 999,999,999 and the inbound limit is 3,999,999,996, the maximum over four eligible receipt weeks. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts. Both interfaces keep a stock override on hold for approval and retain the activity review information.
 
 ## Run the same snapshot in Docker
 

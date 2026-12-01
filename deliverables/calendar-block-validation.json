@@ -73,6 +73,104 @@
           "total_cost_gbp": 102230.94
         }
       },
+      "policy_grid": [
+        {
+          "policy": "forecast",
+          "quantile": 0.5,
+          "lost_units": 112849,
+          "lost_unit_rate": 0.37462985,
+          "holding_cost_gbp": 18927.28,
+          "total_cost_gbp": 188200.78
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.65,
+          "lost_units": 87435,
+          "lost_unit_rate": 0.29026186,
+          "holding_cost_gbp": 23800.16,
+          "total_cost_gbp": 154952.66
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.75,
+          "lost_units": 67692,
+          "lost_unit_rate": 0.22472015,
+          "holding_cost_gbp": 29173.2,
+          "total_cost_gbp": 130711.2
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.85,
+          "lost_units": 44670,
+          "lost_unit_rate": 0.14829299,
+          "holding_cost_gbp": 40159.76,
+          "total_cost_gbp": 107164.76
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.9,
+          "lost_units": 31010,
+          "lost_unit_rate": 0.10294528,
+          "holding_cost_gbp": 52250.56,
+          "total_cost_gbp": 98765.56
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.95,
+          "lost_units": 14994,
+          "lost_unit_rate": 0.04977625,
+          "holding_cost_gbp": 84789.6,
+          "total_cost_gbp": 107280.6
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.5,
+          "lost_units": 101526,
+          "lost_unit_rate": 0.33704038,
+          "holding_cost_gbp": 18871.36,
+          "total_cost_gbp": 171160.36
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.65,
+          "lost_units": 78826,
+          "lost_unit_rate": 0.26168218,
+          "holding_cost_gbp": 23776.48,
+          "total_cost_gbp": 142015.48
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.75,
+          "lost_units": 59091,
+          "lost_unit_rate": 0.19616702,
+          "holding_cost_gbp": 30921.52,
+          "total_cost_gbp": 119558.02
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.85,
+          "lost_units": 37357,
+          "lost_unit_rate": 0.1240157,
+          "holding_cost_gbp": 46195.44,
+          "total_cost_gbp": 102230.94
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.9,
+          "lost_units": 25853,
+          "lost_unit_rate": 0.08582535,
+          "holding_cost_gbp": 62788.32,
+          "total_cost_gbp": 101567.82
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.95,
+          "lost_units": 12905,
+          "lost_unit_rate": 0.0428413,
+          "holding_cost_gbp": 100267.92,
+          "total_cost_gbp": 119625.42
+        }
+      ],
       "q85_cost_difference_forecast_minus_buffered_gbp": 4933.82
     },
     {
@@ -134,7 +232,244 @@
           "total_cost_gbp": 114194.5
         }
       },
+      "policy_grid": [
+        {
+          "policy": "forecast",
+          "quantile": 0.5,
+          "lost_units": 109878,
+          "lost_unit_rate": 0.3177869,
+          "holding_cost_gbp": 19753.28,
+          "total_cost_gbp": 184570.28
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.65,
+          "lost_units": 78679,
+          "lost_unit_rate": 0.22755379,
+          "holding_cost_gbp": 27186.0,
+          "total_cost_gbp": 145204.5
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.75,
+          "lost_units": 58772,
+          "lost_unit_rate": 0.16997918,
+          "holding_cost_gbp": 36129.2,
+          "total_cost_gbp": 124287.2
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.85,
+          "lost_units": 41327,
+          "lost_unit_rate": 0.1195251,
+          "holding_cost_gbp": 51310.96,
+          "total_cost_gbp": 113301.46
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.9,
+          "lost_units": 30777,
+          "lost_unit_rate": 0.08901261,
+          "holding_cost_gbp": 71742.0,
+          "total_cost_gbp": 117907.5
+        },
+        {
+          "policy": "forecast",
+          "quantile": 0.95,
+          "lost_units": 20594,
+          "lost_unit_rate": 0.05956155,
+          "holding_cost_gbp": 108423.28,
+          "total_cost_gbp": 139314.28
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.5,
+          "lost_units": 103116,
+          "lost_unit_rate": 0.29822999,
+          "holding_cost_gbp": 21099.04,
+          "total_cost_gbp": 175773.04
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.65,
+          "lost_units": 75495,
+          "lost_unit_rate": 0.21834509,
+          "holding_cost_gbp": 28496.8,
+          "total_cost_gbp": 141739.3
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.75,
+          "lost_units": 57371,
+          "lost_unit_rate": 0.16592723,
+          "holding_cost_gbp": 37218.88,
+          "total_cost_gbp": 123275.38
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.85,
+          "lost_units": 41027,
+          "lost_unit_rate": 0.11865745,
+          "holding_cost_gbp": 52654.0,
+          "total_cost_gbp": 114194.5
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.9,
+          "lost_units": 31236,
+          "lost_unit_rate": 0.09034012,
+          "holding_cost_gbp": 71744.24,
+          "total_cost_gbp": 118598.24
+        },
+        {
+          "policy": "buffered_baseline",
+          "quantile": 0.95,
+          "lost_units": 20953,
+          "lost_unit_rate": 0.06059984,
+          "holding_cost_gbp": 107670.96,
+          "total_cost_gbp": 139100.46
+        }
+      ],
       "q85_cost_difference_forecast_minus_buffered_gbp": -893.04
     }
-  ]
+  ],
+  "policy_development": {
+    "status": "retrospective_development",
+    "ranking_rule": "Rank by total modeled cost summed across the two development blocks. Break ties by fewer unmet units, then lower quantile, then alphabetical policy code.",
+    "ranked_candidates": [
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.85,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 78384,
+        "lost_unit_rate": 0.12115217,
+        "holding_cost_gbp": 98849.44,
+        "total_cost_gbp": 216425.44
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.9,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 61787,
+        "lost_unit_rate": 0.09549945,
+        "holding_cost_gbp": 123992.56,
+        "total_cost_gbp": 216673.06
+      },
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.9,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 57089,
+        "lost_unit_rate": 0.08823811,
+        "holding_cost_gbp": 134532.56,
+        "total_cost_gbp": 220166.06
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.85,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 85997,
+        "lost_unit_rate": 0.132919,
+        "holding_cost_gbp": 91470.72,
+        "total_cost_gbp": 220466.22
+      },
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.75,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 116462,
+        "lost_unit_rate": 0.18000643,
+        "holding_cost_gbp": 68140.4,
+        "total_cost_gbp": 242833.4
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.95,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 35588,
+        "lost_unit_rate": 0.05500566,
+        "holding_cost_gbp": 193212.88,
+        "total_cost_gbp": 246594.88
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.75,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 126464,
+        "lost_unit_rate": 0.19546576,
+        "holding_cost_gbp": 65302.4,
+        "total_cost_gbp": 254998.4
+      },
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.95,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 33858,
+        "lost_unit_rate": 0.05233173,
+        "holding_cost_gbp": 207938.88,
+        "total_cost_gbp": 258725.88
+      },
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.65,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 154321,
+        "lost_unit_rate": 0.2385222,
+        "holding_cost_gbp": 52273.28,
+        "total_cost_gbp": 283754.78
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.65,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 166114,
+        "lost_unit_rate": 0.25674974,
+        "holding_cost_gbp": 50986.16,
+        "total_cost_gbp": 300157.16
+      },
+      {
+        "policy": "buffered_baseline",
+        "quantile": 0.5,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 204642,
+        "lost_unit_rate": 0.31629953,
+        "holding_cost_gbp": 39970.4,
+        "total_cost_gbp": 346933.4
+      },
+      {
+        "policy": "forecast",
+        "quantile": 0.5,
+        "blocks": 2,
+        "observed_units": 646988,
+        "lost_units": 222727,
+        "lost_unit_rate": 0.34425213,
+        "holding_cost_gbp": 38680.56,
+        "total_cost_gbp": 372771.06
+      }
+    ],
+    "candidate_for_later_validation": {
+      "policy": "buffered_baseline",
+      "quantile": 0.85
+    },
+    "configured_default": {
+      "policy": "forecast",
+      "quantile": 0.85
+    },
+    "prospective_validation_protocol": [
+      "Before viewing an unseen 16-week sales block, record its dates, the code version, the candidate family and quantile above, and the fixed comparison policies.",
+      "Freeze cohort eligibility, calibration settings, lead time, costs and opening-stock rules using information available before the block. For the forecast family, freeze the calibration-only model selector and allow only chronological updates.",
+      "Replay the frozen candidate, configured default and other family at the candidate quantile on identical sales and opening stock. Publish holding cost, unmet-unit rate and total cost together. Keep the chosen policies fixed for that report."
+    ]
+  }
 }

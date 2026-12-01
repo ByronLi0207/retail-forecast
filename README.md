@@ -8,6 +8,8 @@ Weekly SKU forecasts with measured uncertainty, purchase-order suggestions, and 
 
 A buying team can look up a SKU, see its recent sales and next-week prediction interval, and enter on-hand and inbound units to test an order. Open the downloaded HTML in a browser to explore the demo offline. The analyst can run the same workflow on the public benchmark or a retailer's weekly sales file.
 
+In the public demo, open SKU **21212**, then try **200 on hand** and **100 eligible inbound**. The indicative order becomes **1,631 units** and stays on hold as a what-if. Use **Reset** to return to the saved snapshot, then open SKU **37410** to see an activity hold and the item's last sale week.
+
 ## Results from the public data run
 
 The default run evaluates **240 of 4,675 cleaned SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE**. The nominal 90% intervals covered **90.0%** of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound **7.7%** of the time and fell below the lower bound **2.2%** of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](deliverables/forecast-metrics.csv) cover all four methods and demand segments.
@@ -18,7 +20,7 @@ The default run evaluates **240 of 4,675 cleaned SKUs** over **16 weekly origins
 | Long tail | 1,280 | 87.2% | 0.75 | 91.0% | 7.7% | 52 units |
 | Intermittent | 1,280 | 71.6% | 1.04 | 89.4% | 6.8% | 10 units |
 
-The WAPE edge varied across two earlier retrospective 16-week blocks. The selected forecast scored **72.6% versus 71.5%** for the four-week mean in the earlier block, and **62.3% versus 64.2%** in the next block. Each block refits its own training-only cohort and compares both methods on the same SKU-weeks. See the [paired calendar-block results](deliverables/calendar-block-validation.json) for segment errors and matched Q85 replay costs.
+The WAPE edge varied across two earlier 16-week blocks added after inspecting the main run. Gradient boosting scored **72.6% versus 71.5%** for the four-week mean, and its Q85 replay cost **GBP 4,934 more** than the matched buffered mean. In the next block, exponential smoothing scored **62.3% versus 64.2%**, and its Q85 replay cost **GBP 893 less**. Each block refits its own training-only cohort and pairs the same SKU-weeks. Across the two blocks, buffered Q85 had the lowest pooled modeled cost, **GBP 216,425.44** with **12.12%** of units unmet, compared with **GBP 220,466.22** and **13.29%** for the configured forecast Q85. The audit records buffered Q85 as a candidate for a later unseen block, with the operational default configured separately. See the [paired calendar-block results](deliverables/calendar-block-validation.json).
 
 | Replenishment replay | Unmet units | SKU-weeks with a stockout | Holding cost | Total modeled cost |
 | --- | ---: | ---: | ---: | ---: |
@@ -30,7 +32,7 @@ The WAPE edge varied across two earlier retrospective 16-week blocks. The select
 
 With the same quantile calibration, Forecast Q85 incurred **GBP 2,486 more** modeled cost than the buffered mean at Q85. Relative to the unbuffered mean, it lowered modeled cost by **GBP 68,239 (35.5%)**, combining the forecast change and the safety buffer. Buffered Q90 achieved the lowest cost on this tested grid under GBP 0.08 per ending unit-week and GBP 1.50 per unmet unit. The forecast's Q85 target covered **83.2%** of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](deliverables/policy-frontier.csv) and [calibration and cost sensitivity audit](deliverables/run-audit.json).
 
-Purchase plans expose the last sale week and flag items after eight consecutive zero-sales weeks. Quantities for flagged items require manual activity and availability review.
+Purchase plans expose the last sale week and flag items after eight consecutive zero-sales weeks. The indicative quantity stays visible. Assumed stock, activity flags and thin calibration hold the SKU out of `order_ready.csv`. That file is the queue for buyer approval. The public benchmark has assumed stock for every SKU, so its queue is empty.
 
 ## Run it
 
@@ -60,7 +62,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS 'http://127.0.0.1:8000/v1/skus/21212?on_hand=200&on_order=100'
 ```
 
-The override supplies both inventory counts at the forecast review date and recalculates the order without editing the snapshot. Count only receipts due within the protection window. Visit `http://127.0.0.1:8000/docs` for the OpenAPI interface. To serve the static demo, point GitHub Pages at the `docs/` folder or open its `index.html` locally. The API, batch run and dashboard use CPU and require no account or API key.
+The override supplies both inventory counts at the forecast review date and recalculates the indicative order. The response is held as a what-if and the saved snapshot is unchanged. Use receipts due strictly after the displayed review date and before the displayed exclusive cutoff. Visit `http://127.0.0.1:8000/docs` for the OpenAPI interface. To serve the static demo, point GitHub Pages at the `docs/` folder or open its `index.html` locally. The API, batch run and dashboard use CPU and require no account or API key.
 
 ## Data and license
 

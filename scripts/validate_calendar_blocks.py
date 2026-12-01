@@ -1,4 +1,4 @@
-"""Replay fixed Q85 policies on two earlier, disjoint UCI calendar blocks."""
+"""Replay and compare replenishment policies on two earlier, disjoint UCI blocks."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import pandas as pd
 
 from retail_forecast.data import prepare_data, read_workbook
 from retail_forecast.forecast import SEGMENTS, TRAILING_MEAN_MODEL, run_forecast
-from retail_forecast.inventory import run_inventory
+from retail_forecast.inventory import PLANNING_POLICIES, SERVICE_QUANTILES, run_inventory
 from retail_forecast.source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive
 
 
@@ -25,7 +25,7 @@ SHORTAGE_COST = 1.50
 
 
 def _rate(value):
-    return round(float(value), 8) if math.isfinite(value) else None
+    return round(float(value), 8) if value is not None and math.isfinite(value) else None
 
 
 def _paired_point_metrics(forecast):
@@ -72,7 +72,19 @@ def _evaluate_block(raw, first_excluded_date):
         holding_cost=HOLDING_COST,
         shortage_cost=SHORTAGE_COST,
     )
-    matched = replay.policies.loc[replay.policies["quantile"].eq(SERVICE_QUANTILE)].set_index("policy")
+    calibrated = replay.policies.loc[replay.policies["policy"].isin(PLANNING_POLICIES)]
+    policy_grid = [
+        {
+            "policy": row.policy,
+            "quantile": row.quantile,
+            "lost_units": row.lost_units,
+            "lost_unit_rate": _rate(row.lost_unit_rate),
+            "holding_cost_gbp": round(row.holding_cost, 2),
+            "total_cost_gbp": round(row.total_cost, 2),
+        }
+        for row in calibrated.itertuples(index=False)
+    ]
+    matched = calibrated.loc[calibrated["quantile"].eq(SERVICE_QUANTILE)].set_index("policy")
     costs = {}
     for policy in ("forecast", "buffered_baseline"):
         row = matched.loc[policy]
@@ -92,9 +104,64 @@ def _evaluate_block(raw, first_excluded_date):
         "paired_point_metrics": _paired_point_metrics(forecast),
         "opening_on_hand_units": replay.settings["opening_on_hand_units"],
         "matched_q85_policy_costs": costs,
+        "policy_grid": policy_grid,
         "q85_cost_difference_forecast_minus_buffered_gbp": round(
             costs["forecast"]["total_cost_gbp"] - costs["buffered_baseline"]["total_cost_gbp"], 2
         ),
+    }
+
+
+def _policy_development(blocks):
+    observed_units = sum(block["paired_point_metrics"][0]["observed_units"] for block in blocks)
+    grouped = {}
+    for block in blocks:
+        for row in block["policy_grid"]:
+            grouped.setdefault((row["policy"], row["quantile"]), []).append(row)
+
+    ranked = []
+    for policy in PLANNING_POLICIES:
+        for quantile in SERVICE_QUANTILES:
+            rows = grouped[(policy, quantile)]
+            if len(rows) != len(blocks):
+                raise ValueError("Every development block needs the same complete policy grid.")
+            lost_units = sum(row["lost_units"] for row in rows)
+            holding_cents = sum(round(row["holding_cost_gbp"] * 100) for row in rows)
+            total_cents = sum(round(row["total_cost_gbp"] * 100) for row in rows)
+            ranked.append({
+                "policy": policy,
+                "quantile": quantile,
+                "blocks": len(rows),
+                "observed_units": observed_units,
+                "lost_units": lost_units,
+                "lost_unit_rate": _rate(lost_units / observed_units) if observed_units else None,
+                "holding_cost_gbp": holding_cents / 100,
+                "total_cost_gbp": total_cents / 100,
+            })
+    ranked.sort(key=lambda row: (
+        row["total_cost_gbp"], row["lost_units"], row["quantile"], row["policy"],
+    ))
+    candidate = ranked[0]
+    return {
+        "status": "retrospective_development",
+        "ranking_rule": (
+            "Rank by total modeled cost summed across the two development blocks. Break ties "
+            "by fewer unmet units, then lower quantile, then alphabetical policy code."
+        ),
+        "ranked_candidates": ranked,
+        "candidate_for_later_validation": {
+            "policy": candidate["policy"], "quantile": candidate["quantile"],
+        },
+        "configured_default": {"policy": "forecast", "quantile": SERVICE_QUANTILE},
+        "prospective_validation_protocol": [
+            "Before viewing an unseen 16-week sales block, record its dates, the code version, "
+            "the candidate family and quantile above, and the fixed comparison policies.",
+            "Freeze cohort eligibility, calibration settings, lead time, costs and opening-stock "
+            "rules using information available before the block. For the forecast family, freeze "
+            "the calibration-only model selector and allow only chronological updates.",
+            "Replay the frozen candidate, configured default and other family at the candidate "
+            "quantile on identical sales and opening stock. Publish holding cost, unmet-unit "
+            "rate and total cost together. Keep the chosen policies fixed for that report.",
+        ],
     }
 
 
@@ -130,6 +197,7 @@ def main():
         "shortage_cost_gbp_per_unit": SHORTAGE_COST,
         "main_test_start": MAIN_TEST_START,
         "blocks": blocks,
+        "policy_development": _policy_development(blocks),
     }
     content = json.dumps(payload, indent=2, allow_nan=False) + "\n"
     if arguments.output is None:

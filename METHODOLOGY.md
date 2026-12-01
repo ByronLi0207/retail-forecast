@@ -46,7 +46,10 @@ source offers no way to distinguish stockouts, closures, discontinuation, or
 zero demand from those spell lengths. A supplied confirmed-unavailability CSV
 quarantines the entire affected SKU after cohort selection, so censored periods
 do not train or score the model. Conditioning on that availability screen
-can change the benchmark population and comparisons.
+can change the benchmark population and comparisons. The audit labels this
+whole-calendar screen as retrospective. Unknown SKU codes and dates outside
+the complete sales calendar are rejected. A prospective validation should
+fix cohort eligibility and availability handling before the holdout starts.
 
 ## Forecast and uncertainty
 
@@ -150,8 +153,13 @@ precede the main evaluation and do not overlap each other. Each refits the
 cohort on its earlier training period and selects the candidate on its own
 calibration window. Both policy families use Q85 and the same simulation
 cost rates. WAPE differences pair identical SKU-weeks within each block and
-segment. The dates and results are retrospective and the SKU sets can differ
-between blocks. The [calendar comparison](deliverables/calendar-block-validation.json)
+segment. The blocks were added after the main run was inspected and SKU sets
+can differ between blocks. The exploratory development grid pools costs and
+unmet units over the two earlier blocks. It holds both cost rates fixed and
+ranks the two policy families and six quantiles by total cost, then unmet
+units, lower quantile and policy code. Freeze the selected development
+candidate, comparator and decision rules before a genuinely unseen later
+block. The [calendar comparison](deliverables/calendar-block-validation.json)
 can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
 
 For a dated inventory input, usable stock is recorded after receipts already
@@ -160,4 +168,8 @@ only if their due Monday is strictly after review and before the end of the
 protection window. Later quantities remain visible in the plan and audit.
 Items with eight or more consecutive zero-sales weeks carry an activity and
 availability review flag. The raw order calculation and historical replay
-are retained for inspection.
+are retained for inspection. Approval eligibility needs dated actual stock,
+no activity hold, at least four distinct settled calibration origins and a
+feasible rank `ceil((n + 1) * q)` among the `n` residuals used for the protection
+target. The floor applies to the order queue. A buyer must approve the final
+quantity.
