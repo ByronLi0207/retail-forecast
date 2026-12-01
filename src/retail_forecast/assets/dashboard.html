@@ -85,13 +85,28 @@
           </article>
           <article class="panel order-panel" aria-labelledby="order-heading">
             <h4 id="order-heading">Suggested purchase order</h4>
-            <p class="order-quantity"><strong id="order-quantity"></strong> <span>units</span></p>
-            <dl class="order-inputs">
-              <div><dt>On hand</dt><dd id="on-hand"></dd></div>
-              <div><dt>On order</dt><dd id="on-order"></dd></div>
+            <p class="order-quantity" aria-live="polite" aria-atomic="true"><strong id="order-quantity"></strong> <span id="order-units">units</span></p>
+            <dl class="order-targets">
               <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
             </dl>
+            <div class="inventory-controls" role="group" aria-labelledby="inventory-heading">
+              <div class="inventory-heading">
+                <p id="inventory-heading">Inventory what-if</p>
+                <button id="inventory-reset" type="button" aria-label="Reset inventory to snapshot">Reset</button>
+              </div>
+              <div class="inventory-fields">
+                <div>
+                  <label for="on-hand">On hand (units)</label>
+                  <input id="on-hand" type="text" inputmode="numeric" pattern="[0-9]{1,9}" required autocomplete="off" aria-describedby="inventory-error">
+                </div>
+                <div>
+                  <label for="on-order">Inbound (units)</label>
+                  <input id="on-order" type="text" inputmode="numeric" pattern="[0-9]{1,9}" required autocomplete="off" aria-describedby="inventory-error">
+                </div>
+              </div>
+              <p id="inventory-error" class="inventory-error" role="status"></p>
+            </div>
             <p id="inventory-source" class="order-note"></p>
           </article>
         </div>
@@ -112,13 +127,18 @@
             <p>Each point is a policy evaluated over the same historical weeks.</p>
           </div>
         </div>
-        <div class="legend"><span><i class="mark frontier-mark"></i> Efficient forecasts</span><span><i class="mark other-mark"></i> Other forecasts</span><span><i class="mark baseline-mark"></i> Last 4 weeks baseline</span></div>
+        <div class="legend">
+          <span><i class="mark forecast-mark"></i> Forecast policy</span>
+          <span id="buffered-legend" hidden><i class="mark buffered-mark"></i> Buffered 4-week baseline</span>
+          <span><i class="mark baseline-mark"></i> Unbuffered 4-week baseline</span>
+          <span id="frontier-legend" hidden><i class="mark frontier-mark"></i> Efficient frontier</span>
+        </div>
         <div class="chart" id="policy-chart"></div>
         <p id="policy-highlight" class="policy-note"></p>
         <div class="table-scroll">
           <table>
             <caption class="visually-hidden">Simulated outcomes by replenishment policy</caption>
-            <thead><tr><th scope="col">Policy</th><th scope="col">Forecast target</th><th scope="col">Stockout weeks</th><th scope="col">Lost units</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>
+            <thead><tr><th scope="col">Policy</th><th scope="col">Protection target</th><th scope="col">Stockout weeks</th><th scope="col">Lost units</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>
             <tbody id="policy-table"></tbody>
           </table>
         </div>
@@ -147,7 +167,8 @@
   </main>
   <footer>
     <div class="footer-inner">
-      <p id="data-credit">Adapted from <a href="https://doi.org/10.24432/C5CG6D">Chen, D. (2012), Online Retail II</a>, UCI Machine Learning Repository. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+      <p id="data-credit" hidden>Adapted from <a href="https://doi.org/10.24432/C5CG6D">Chen, D. (2012), Online Retail II</a>, UCI Machine Learning Repository. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+      <p id="data-source" hidden></p>
       <p>Historical sales are a demand proxy. Inventory policy results are simulated.</p>
     </div>
   </footer>

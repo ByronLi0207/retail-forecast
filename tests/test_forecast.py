@@ -26,10 +26,10 @@ def test_target_week_actuals_and_operational_quantiles():
     result = predict(panel)
     backtest = result.backtest
     assert set(backtest["model"]) == {
-        "seasonal_naive", "exponential_smoothing", "gradient_boosting",
+        "seasonal_naive", "exponential_smoothing", "gradient_boosting", "trailing_mean",
     }
     assert set(backtest["week"]) == set(panel["week"].unique()[-4:])
-    assert len(backtest) == 36
+    assert len(backtest) == 48
     expected_actual = panel.set_index(["sku", "week"])["units"]
     observed = backtest.set_index(["sku", "week"])["actual"]
     assert observed.eq(expected_actual.reindex(observed.index)).all()
@@ -106,3 +106,20 @@ def test_too_few_residuals_leaves_weekly_interval_unavailable():
     assert result.metrics["coverage"].isna().all()
     operational = result.backtest.query("model == @result.model")
     assert np.isfinite(operational["protection_q95"]).all()
+
+
+
+def test_trailing_mean_benchmarks_four_prior_weeks_and_remains_outside_model_selection():
+    result = predict(sample_panel())
+    benchmark = result.backtest.query("model == 'trailing_mean' and sku == 'B'").iloc[0]
+    assert benchmark.point == 4.5
+    assert benchmark.protection_point == 13.5
+    assert benchmark.protection_calibration_n == 24
+    assert benchmark.protection_calibration_pool == "global"
+    assert benchmark.protection_q85 > benchmark.protection_q50
+    assert len(result.current.query("model == 'trailing_mean'")) == 3
+    scores = result.metrics.query("model == 'trailing_mean'")
+    assert set(scores["segment"]) == {"all", "high_volume", "long_tail", "intermittent"}
+    assert scores["wape"].notna().all()
+    assert result.model != "trailing_mean"
+    assert "trailing_mean" not in result.diagnostics["selection"]["candidate_wape"]

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
@@ -12,11 +11,12 @@ import pandas as pd
 
 from . import __version__
 from .dashboard import write_dashboard
-from .data import prepare_data, read_availability, read_workbook
+from .data import prepare_data, prepare_weekly_sales, read_availability, read_inventory, read_weekly_sales, read_workbook
 from .forecast import NOMINAL_COVERAGE, run_forecast
 from .inventory import run_inventory
+from .publish import publish_run
 from .report import write_report
-from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive
+from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive, sha256_file
 
 
 @dataclass(frozen=True)
@@ -30,20 +30,6 @@ class RunSettings:
     shortage_cost: float = 1.50
 
 
-def read_inventory(path: Path) -> pd.DataFrame:
-    inventory = pd.read_csv(path, dtype=str, keep_default_na=False)
-    if set(inventory.columns) != {"sku", "on_hand", "on_order"}:
-        raise ValueError("Inventory CSV must have exactly the columns sku,on_hand,on_order.")
-    inventory["sku"] = inventory["sku"].str.strip().str.upper()
-    if not inventory["sku"].str.fullmatch(r"[0-9]{5}[A-Z]{0,4}").all() or inventory["sku"].duplicated().any():
-        raise ValueError("Inventory CSV needs valid, unique merchandise SKUs.")
-    for column in ("on_hand", "on_order"):
-        if not inventory[column].str.fullmatch(r"[0-9]{1,9}").all():
-            raise ValueError(f"{column} must contain nonnegative whole units of at most nine digits.")
-        inventory[column] = inventory[column].astype(int)
-    return inventory
-
-
 def _records(frame: pd.DataFrame) -> list:
     return json.loads(frame.to_json(orient="records", date_format="iso", double_precision=12))
 
@@ -52,10 +38,11 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def _make_payload(prepared, forecast, inventory) -> dict:
+def _make_payload(prepared, forecast, inventory, *, custom_sales: bool) -> dict:
     settings = inventory.settings
     summary = {
-        "dataset": "UCI Online Retail II",
+        "dataset": "Retailer weekly sales" if custom_sales else "UCI Online Retail II",
+        "dataset_url": None if custom_sales else "https://doi.org/10.24432/C5CG6D",
         "training_skus": len(prepared.catalog),
         "test_start": settings["start_week"],
         "test_end": settings["end_week"],
@@ -99,36 +86,44 @@ def run_pipeline(
     *,
     inventory_path: Optional[Path] = None,
     availability_path: Optional[Path] = None,
+    weekly_sales_path: Optional[Path] = None,
 ) -> dict:
     """Create all artifacts before publishing finished files into the output directory."""
     counts = (settings.calibration_weeks, settings.test_weeks, settings.skus_per_segment)
     if any(value < 1 for value in counts) or not 1 <= settings.lead_weeks <= 4:
         raise ValueError("Use positive run counts and a lead time of one to four weeks.")
+    provided = read_inventory(inventory_path) if inventory_path else None
+    availability = read_availability(availability_path) if availability_path else None
+    options = {
+        "calibration_weeks": settings.calibration_weeks,
+        "test_weeks": settings.test_weeks,
+        "skus_per_segment": settings.skus_per_segment,
+        "availability": availability,
+    }
+    if weekly_sales_path is not None:
+        weekly = read_weekly_sales(weekly_sales_path)
+        prepared = prepare_weekly_sales(weekly, **options)
+        source = {"dataset_url": None, "weekly_csv_sha256": sha256_file(weekly_sales_path)}
+    else:
+        archive = get_archive(cache)
+        prepared = None
+        source = {"dataset_url": SOURCE_URL, "archive_sha256": SOURCE_SHA256}
     output.mkdir(parents=True, exist_ok=True)
-    archive = get_archive(cache)
     with FileLock(str(output / ".build.lock"), timeout=240):
         with TemporaryDirectory(prefix=".run-", dir=output) as staging:
             stage = Path(staging)
-            workbook = extract_workbook(archive, stage)
-            prepared = prepare_data(
-                read_workbook(workbook),
-                calibration_weeks=settings.calibration_weeks,
-                test_weeks=settings.test_weeks,
-                skus_per_segment=settings.skus_per_segment,
-                availability=read_availability(availability_path) if availability_path else None,
-            )
-            workbook.unlink()
+            if prepared is None:
+                workbook = extract_workbook(archive, stage)
+                prepared = prepare_data(read_workbook(workbook), **options)
+                workbook.unlink()
+            if provided is not None and not set(provided["sku"]) <= set(prepared.catalog["sku"]):
+                raise ValueError("Inventory contains SKUs outside the modeled cohort. Check sales and availability inputs.")
             forecast = run_forecast(
                 prepared.panel,
                 calibration_weeks=settings.calibration_weeks,
                 test_weeks=settings.test_weeks,
                 lead_weeks=settings.lead_weeks,
             )
-            provided = read_inventory(inventory_path) if inventory_path else None
-            if provided is not None:
-                outside = sorted(set(provided["sku"]) - set(prepared.catalog["sku"]))
-                if outside:
-                    raise ValueError(f"Inventory contains SKUs outside the modeled cohort: {', '.join(outside[:5])}.")
             inventory = run_inventory(
                 prepared.panel, forecast,
                 lead_weeks=settings.lead_weeks,
@@ -137,11 +132,10 @@ def run_pipeline(
                 shortage_cost=settings.shortage_cost,
                 inventory=provided,
             )
-            payload = _make_payload(prepared, forecast, inventory)
+            payload = _make_payload(prepared, forecast, inventory, custom_sales=weekly_sales_path is not None)
             audit = {
                 "software_version": __version__,
-                "dataset_url": SOURCE_URL,
-                "archive_sha256": SOURCE_SHA256,
+                **source,
                 "preparation": prepared.audit,
                 "forecast": forecast.diagnostics,
                 "replenishment": inventory.settings,
@@ -156,6 +150,5 @@ def run_pipeline(
             _write_json(stage / "snapshot.json", payload)
             write_dashboard(stage / "index.html", payload)
             write_report(stage / "executive-summary.pdf", payload, prepared.audit)
-            for finished in sorted(stage.iterdir()):
-                os.replace(finished, output / finished.name)
+            publish_run(stage, output)
     return payload

@@ -9,7 +9,10 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
 
-MODELS = ("seasonal_naive", "exponential_smoothing", "gradient_boosting")
+CANDIDATE_MODELS = ("seasonal_naive", "exponential_smoothing", "gradient_boosting")
+TRAILING_MEAN_MODEL = "trailing_mean"
+TRAILING_MEAN_WEEKS = 4
+MODELS = (*CANDIDATE_MODELS, TRAILING_MEAN_MODEL)
 SEGMENTS = ("high_volume", "long_tail", "intermittent")
 DEFAULT_POLICY_QUANTILES = (0.50, 0.65, 0.75, 0.85, 0.90, 0.95)
 NOMINAL_COVERAGE = 0.90
@@ -145,14 +148,16 @@ def _policy_column(level):
 
 def _forecast_rows(
     start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
-    protection, protection_actual, policy_quantiles, calibration_weeks, horizon, winner,
+    protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
 ):
     weekly_errors = np.abs(actual[start:, :, None] - points[:-1]) / scales[start:-1, :, None]
     end = len(actual)
-    cumulative_errors = (
-        protection_actual[start:] - protection[:-1]
-    ) / (horizon * scales[start:-1])
-    groups = [(name, segments == name) for name in SEGMENTS if (segments == name).any()]
+    protection_scales = horizon * scales
+    cumulative_errors = {
+        name: (protection_actual[start:] - estimates[:-1]) / protection_scales[start:-1]
+        for name, estimates in protection_points.items()
+    }
+    groups = [segments == name for name in SEGMENTS if (segments == name).any()]
     frames = []
 
     for origin in range(first_test, end + 1):
@@ -162,6 +167,7 @@ def _forecast_rows(
         protection_start = max(0, protection_stop - calibration_weeks)
         for model_index, name in enumerate(MODELS):
             point = points[position, :, model_index]
+            protection = protection_points.get(name)
             values = {
                 "sku": skus,
                 "week": dates[origin],
@@ -175,7 +181,7 @@ def _forecast_rows(
             }
             if origin < end:
                 values.update({"actual": actual[origin], "mase_scale": mase_scale})
-            if name == winner:
+            if protection is not None:
                 values.update({
                     "protection_point": protection[position],
                     "protection_calibration_n": np.zeros(len(skus), dtype=int),
@@ -185,7 +191,7 @@ def _forecast_rows(
                     values[_policy_column(level)] = np.full(len(skus), np.nan)
                 if origin < end:
                     values["protection_actual"] = protection_actual[origin]
-            for _, in_segment in groups:
+            for in_segment in groups:
                 errors, source = _calibration_pool(
                     weekly_errors[history_start:position, :, model_index], in_segment
                 )
@@ -194,10 +200,10 @@ def _forecast_rows(
                 )
                 values["calibration_n"][in_segment] = len(errors)
                 values["calibration_pool"][in_segment] = source
-                if name != winner:
+                if protection is None:
                     continue
                 errors, source = _calibration_pool(
-                    cumulative_errors[protection_start:protection_stop], in_segment
+                    cumulative_errors[name][protection_start:protection_stop], in_segment
                 )
                 values["protection_calibration_n"][in_segment] = len(errors)
                 values["protection_calibration_pool"][in_segment] = source
@@ -205,7 +211,7 @@ def _forecast_rows(
                     offset = errors[ceil(level * len(errors)) - 1]
                     values[_policy_column(level)][in_segment] = np.maximum(
                         0.0,
-                        protection[position, in_segment] + offset * horizon * scales[origin, in_segment],
+                        protection[position, in_segment] + offset * protection_scales[origin, in_segment],
                     )
             frames.append(pd.DataFrame(values))
 
@@ -278,8 +284,9 @@ def run_forecast(
     """Fit expanding rolling origins, calibrate on settled residuals and score the test period.
 
     A row dated Monday is issued before that week's demand is known. WAPE selects the
-    operational model using calibration weeks only. MASE uses a fixed per-SKU one-week
-    naive scale from the initial training window. A zero scale yields an undefined value.
+    operational model from the three candidates using calibration weeks only. The trailing
+    four-week mean is a benchmark outside model selection. MASE uses a fixed per-SKU
+    one-week naive scale from the initial training window. A zero scale is undefined.
 
     Intervals use normalized absolute out-of-sample errors with the finite-sample
     conformal rank. Protection quantiles instead use signed direct-horizon errors,
@@ -306,7 +313,7 @@ def run_forecast(
     segments = _sku_segments(data, demand.iloc[:start]).to_numpy()
     actual = demand.to_numpy()
     previous = demand.reindex(dates).shift(1)
-    recent_mean = previous.rolling(4, min_periods=1).mean().to_numpy()
+    recent_mean = previous.rolling(TRAILING_MEAN_WEEKS).mean().to_numpy()
     scales = previous.rolling(13, min_periods=1).mean().clip(lower=1.0).to_numpy()
     ses = previous.ewm(alpha=0.3, adjust=False).mean().to_numpy()
     design = _forecast_inputs(demand, dates)
@@ -314,6 +321,7 @@ def run_forecast(
     # Each week's feature snapshot uses only information available at that origin.
     origins = range(start, len(demand) + 1)
     points = np.empty((len(origins), len(skus), len(MODELS)))
+    points[:, :, -1] = recent_mean[start:]
     protection_actual = pd.DataFrame(actual[::-1]).rolling(horizon).sum().to_numpy()[::-1]
     with threadpool_limits(limits=1):
         for position, origin in enumerate(origins):
@@ -322,9 +330,10 @@ def run_forecast(
             points[position, :, 2] = _boost(design, actual, origin, 1)
 
         known = actual[start:first_test]
-        totals = np.abs(known[:, :, None] - points[:calibration_weeks]).sum(axis=(0, 1))
+        candidate_points = points[:calibration_weeks, :, :len(CANDIDATE_MODELS)]
+        totals = np.abs(known[:, :, None] - candidate_points).sum(axis=(0, 1))
         winner_index = int(totals.argmin())
-        winner = MODELS[winner_index]
+        winner = CANDIDATE_MODELS[winner_index]
         if horizon == 1:
             protection = points[:, :, winner_index].copy()
         elif winner_index == 0:
@@ -340,9 +349,13 @@ def run_forecast(
 
     mase_scale = np.abs(np.diff(actual[:start], axis=0)).mean(axis=0)
     mase_scale[mase_scale == 0.0] = np.nan
+    protection_points = {
+        winner: protection,
+        TRAILING_MEAN_MODEL: horizon * recent_mean[start:],
+    }
     backtest, current = _forecast_rows(
         start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
-        protection, protection_actual, policy_quantiles, calibration_weeks, horizon, winner,
+        protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
     )
     total_demand = known.sum()
     selection = {
@@ -352,10 +365,10 @@ def run_forecast(
         "model": winner,
         "candidate_wape": {
             name: float(error / total_demand) if total_demand else None
-            for name, error in zip(MODELS, totals)
+            for name, error in zip(CANDIDATE_MODELS, totals)
         },
         "candidate_mae": {
-            name: float(error / known.size) for name, error in zip(MODELS, totals)
+            name: float(error / known.size) for name, error in zip(CANDIDATE_MODELS, totals)
         },
     }
     diagnostics = {
@@ -366,5 +379,8 @@ def run_forecast(
         "protection_weeks": horizon,
         "policy_quantiles": list(policy_quantiles),
         "protection_quantile_metrics": _protection_diagnostics(backtest, winner, policy_quantiles),
+        "buffered_baseline_quantile_metrics": _protection_diagnostics(
+            backtest, TRAILING_MEAN_MODEL, policy_quantiles
+        ),
     }
     return ForecastResult(backtest, current, _metric_rows(backtest), winner, diagnostics)

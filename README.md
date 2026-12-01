@@ -2,15 +2,15 @@
 
 Weekly SKU forecasts with measured uncertainty, purchase-order suggestions, and a replay of the cost and availability trade-off.
 
-[Open the static buyer dashboard](docs/index.html) · [Executive summary](deliverables/executive-summary.pdf) · [Analyst runbook](deliverables/RUNBOOK.md) · [Acceptance checklist](deliverables/ACCEPTANCE.md)
+[Download the offline dashboard HTML](docs/index.html?raw=1) · [Executive summary](deliverables/executive-summary.pdf) · [Analyst runbook](deliverables/RUNBOOK.md) · [Acceptance checklist](deliverables/ACCEPTANCE.md)
 
 ![Buyer dashboard screenshot from the public data run, showing actual weekly sales, a forecast interval and an inventory-based order suggestion](docs/dashboard.png)
 
-A buying team can look up an item, see its recent sales and next-week prediction interval, and calculate a proposed order from on-hand and inbound stock. The analyst can trace those outputs to weekly data, chronological forecasts and a matched comparison with a four-week sales baseline. The dashboard is a single HTML file with embedded data and runs offline.
+A buying team can look up a SKU, see its recent sales and next-week prediction interval, and enter on-hand and inbound units to test an order. Open the downloaded HTML in a browser to explore the demo offline. The analyst can run the same workflow on the public benchmark or a retailer's weekly sales file.
 
 ## Results from the public data run
 
-The default run evaluates **240 SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period model comparison and scored **55.7% WAPE**, **0.83 MASE** and **90.0% empirical coverage** for its nominal 90% weekly interval across 3,840 held-out forecasts. See [the generated metrics](deliverables/forecast-metrics.csv) for all three models and demand segments.
+The default run evaluates **240 SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period model comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE** and **90.0% empirical coverage** across 3,840 held-out forecasts. The weekly intervals missed above the upper bound **7.7%** of the time and below the lower bound **2.2%**. See [the generated metrics](deliverables/forecast-metrics.csv) for all four methods and demand segments.
 
 | Held-out segment | SKU-weeks | WAPE | MASE | 90% interval coverage |
 | --- | ---: | ---: | ---: | ---: |
@@ -20,20 +20,30 @@ The default run evaluates **240 SKUs** over **16 weekly origins**, from the week
 
 | Replenishment replay | Unmet units | SKU-weeks with a stockout | Holding cost | Total modeled cost |
 | --- | ---: | ---: | ---: | ---: |
-| Prior four weeks of sales | 27.8% | 21.8% | GBP 21,347 | GBP 192,471 |
+| Four-week mean, unbuffered | 27.8% | 21.8% | GBP 21,347 | GBP 192,471 |
+| Four-week mean, buffered Q85 | 11.7% | 9.7% | GBP 49,668 | GBP 121,746 |
 | Forecast Q85 (default) | 12.6% | 10.6% | GBP 46,627 | GBP 124,232 |
+| Four-week mean, buffered Q90 | 8.2% | 6.6% | GBP 67,058 | GBP 117,317 |
+| Forecast Q90 | 9.2% | 7.1% | GBP 61,977 | GBP 118,604 |
 
-The Q85 policy lowered modeled cost by **GBP 68,239 (35.5%)** and the share of unmet units by **15.2 percentage points**, with **GBP 25,280** more holding cost. The replay charges GBP 0.08 per ending unit-week and GBP 1.50 per unmet unit. Q85 covered **83.2%** of 3,600 settled two-week sales totals. That coverage measures sales against an order-up-to target. The inventory replay separately measures realized service with deliveries, existing stock and lost sales. Compare all six settings in the [generated policy table](deliverables/policy-frontier.csv) and [calibration audit](deliverables/run-audit.json).
+With the same quantile calibration, Forecast Q85 incurred **GBP 2,486 more** modeled cost than the buffered mean at Q85. Relative to the unbuffered mean, it lowered modeled cost by **GBP 68,239 (35.5%)**, combining the forecast change and the safety buffer. Buffered Q90 achieved the lowest cost on this tested grid under GBP 0.08 per ending unit-week and GBP 1.50 per unmet unit. The forecast's Q85 target covered **83.2%** of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](deliverables/policy-frontier.csv) and [calibration and cost sensitivity audit](deliverables/run-audit.json).
 
 ## Run it
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.11 or 3.12. The project defaults to 3.12 and uses its own environment. Run from the repository root.
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.11 or 3.12 on macOS or Linux. The project defaults to 3.12 and uses its own environment. Run from the repository root.
 
 ```sh
 uv run --locked retail-forecast run
 ```
 
 This command installs the locked environment if needed, fetches the 43.5 MiB public archive, and creates `build/index.html`, the PDF, the Parquet audit tables, and the forecast and order CSVs. Subsequent runs reuse the verified `.cache/data/` archive. The [analyst runbook](deliverables/RUNBOOK.md) documents the output files, input CSVs, cost settings, Docker commands, and scenario checks.
+
+For a private pilot, pass a weekly sales CSV. This synthetic example exercises the same pipeline and needs no public dataset download.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv --output build-pilot
+uv run --locked pytest
+```
 
 Start the read-only API from the same generated snapshot.
 

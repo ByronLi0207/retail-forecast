@@ -83,3 +83,48 @@ def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):
     path = tmp_path / "weekly_sales.parquet"
     panel.to_parquet(path, index=False)
     pd.testing.assert_frame_equal(pd.read_parquet(path), panel)
+
+
+@pytest.mark.parametrize(
+    "reader,contents",
+    [
+        (read_inventory, "sku,on_hand,on_order\nEXTRA,21212,1,2\n"),
+        (read_inventory, "sku,on_hand,on_order\n21212,1\n"),
+        (read_availability, "sku,week\nEXTRA,21212,2011-10-03\n"),
+    ],
+)
+def test_csv_rejects_rows_with_wrong_field_count(tmp_path, reader, contents):
+    path = tmp_path / "rows.csv"
+    path.write_text(contents)
+    with pytest.raises(ValueError, match="record 2.*fields"):
+        reader(path)
+
+
+def test_custom_weekly_csv_requires_a_dense_calendar(tmp_path):
+    from retail_forecast.data import read_weekly_sales
+
+    path = tmp_path / "weekly.csv"
+    path.write_text("sku,week,units\nITEM-A,2024-01-01,10\nitem-b,2024-01-08,0\n")
+    with pytest.raises(ValueError, match="each SKU"):
+        read_weekly_sales(path)
+    path.write_text("sku,week,units\nITEM-A,2024-01-01,10\nitem-a,2024-01-15,0\n")
+    with pytest.raises(ValueError, match="consecutive"):
+        read_weekly_sales(path)
+    path.write_text("sku,week,units\nITEM-A,2024-01-02,10\n")
+    with pytest.raises(ValueError, match="Monday"):
+        read_weekly_sales(path)
+
+
+def test_custom_segment_frequencies_use_positive_weeks_only(tmp_path):
+    from retail_forecast.data import prepare_weekly_sales, read_weekly_sales
+
+    weeks = pd.date_range("2024-01-01", periods=48, freq="W-MON")
+    rows = ["sku,week,units"]
+    for i, monday in enumerate(weeks):
+        rows.extend([f"SKU-1,{monday.date()},20", f"sku-2,{monday.date()},{3 if i % 2 else 0}"])
+    path = tmp_path / "weekly.csv"
+    path.write_text("\n".join(rows))
+    prepared = prepare_weekly_sales(read_weekly_sales(path))
+    assert prepared.audit["last_full_week"] == str(weeks[-1].date())
+    assert prepared.panel.shape[0] == 96
+    assert prepared.catalog.set_index("sku").loc["SKU-2", "segment"] == "intermittent"

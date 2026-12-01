@@ -18,6 +18,12 @@ the invoice's local timestamp. The first and last incomplete calendar weeks
 are left out. Data collection beginning or ending midweek does not establish a
 whole-week target.
 
+A retailer pilot can supply a complete weekly CSV instead of the workbook. Its
+Monday date identifies a full week and every SKU has a value, including explicit
+zeros, on every consecutive Monday. The pilot uses the same training-only cohort
+and availability screen. Positive weeks determine eligibility and segment even
+when zeros are explicit. The CSV checksum records the input used for the run.
+
 The calendar is split into an initial training window, 16 calibration weeks
 and 16 held-out weeks by default. A SKU qualifies if it appears in the first
 eight full weeks and has at least six positive-sales weeks by the end of initial
@@ -49,7 +55,9 @@ histogram gradient booster estimates a nonnegative Poisson mean from recent
 lags, rolling summaries, and cyclical calendar position. The candidate with
 lowest weekly calibration WAPE is used for orders and the API. The held-out
 weeks are used for evaluation, with each observed week subsequently available
-to later origins. See the [rolling-origin and forecast accuracy methods in
+to later origins. The trailing-four-week mean is scored on the same observations
+as a separate benchmark. It does not participate in the three-model selection.
+See the [rolling-origin and forecast accuracy methods in
 Forecasting: Principles and Practice](https://otexts.com/fpp3/toolbox.html)
 and the [scikit-learn estimator reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html).
 
@@ -80,6 +88,10 @@ zero. The procedure calibrates a cumulative sales target directly and can retain
 the impact of dependence within the horizon. Calibration counts and pool names
 are available on forecast rows. The audit reports hit rates and pinball loss
 for each quantile by segment and overall on fully observed test windows.
+The buffered four-week mean projects the prior-four-week average over the
+same protection horizon, and uses the same calibration window, segment pooling,
+scale, residual rank and maturity rules as the selected forecast. Each method
+calibrates using its own errors.
 
 | Metric | Definition |
 | --- | --- |
@@ -96,7 +108,7 @@ and Koehler (2006)](https://doi.org/10.1016/j.ijforecast.2006.03.001) for MASE.
 
 ## Weekly buying replay
 
-All seven policies share the same observed SKU-weeks, opening on-hand, empty
+All thirteen policies share the same observed SKU-weeks, opening on-hand, empty
 pipeline and whole-week supplier lead time. The common opening stock equals
 the baseline's first protection target. A review receives due orders, counts
 the remaining eligible pipeline in the inventory position, places the new
@@ -104,9 +116,10 @@ order, then realizes the week's sales. Excess demand becomes lost sales. Ending
 inventory incurs one week of holding cost. Future orders and residual inventory
 are reported at the end without a terminal charge or salvage credit.
 
-The baseline target is the previous four weeks' average times the protection
-horizon, rounded up. The forecast target is a cumulative demand quantile rounded
-up. This periodic order-up-to rule sets both the reorder threshold and target
+The unbuffered baseline target is the previous four weeks' average times the
+protection horizon, rounded up. Each buffered policy targets a cumulative
+demand quantile rounded up. The six target probabilities are the same for
+both forecast methods. This periodic order-up-to rule sets both the reorder threshold and target
 stock to that quantity. The order is `max(0, target - on_hand - on_order)`.
 For the current snapshot, an assumed on-hand value is the rounded-up prior
 four-week mean with zero inbound units. A provided inventory CSV or both API
@@ -117,5 +130,10 @@ unit rate is unmet units divided by total observed sales replayed. The policy
 frontier flags any tested point with no other point having both less or equal
 holding cost and less or equal unmet units, with at least one strictly lower.
 The default Q85 is specified before looking at held-out results. The tested
-grid supports scenario comparisons. A retailer should use its own costs,
-supplier constraints, and a fresh observation period to select a policy.
+grid supports scenario comparisons. The audit also reports the lowest modeled
+cost and the matched configured-quantile comparison when the shortage cost is
+halved or doubled, when ending on-hand is charged one additional holding week,
+and when opening on-hand is changed by plus or minus 20% and rerun. The
+terminal-cost scenario excludes inbound inventory. Lowest-cost ties preserve
+the reported policy order. A retailer can use its own costs, supplier
+constraints, and a fresh observation period to choose a policy.

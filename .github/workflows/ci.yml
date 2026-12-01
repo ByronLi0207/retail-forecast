@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.11.26"
@@ -34,4 +35,12 @@ jobs:
         if: matrix.python == '3.12'
         run: |
           uv run --locked retail-forecast run
-          uv run --locked python scripts/check_outputs.py build
+          uv run --locked python scripts/check_outputs.py build --compare-release
+      - name: Verify static buyer dashboard in Chromium
+        if: matrix.python == '3.12'
+        run: |
+          browser_deps="$RUNNER_TEMP/dashboard-browser"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dashboard-browsers"
+          npm install --prefix "$browser_deps" --save-exact --ignore-scripts --no-audit --no-fund playwright@1.57.0
+          "$browser_deps/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$browser_deps/node_modules" node scripts/check_dashboard.cjs docs/index.html

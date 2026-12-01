@@ -22,10 +22,16 @@ const segmentNames = {
 };
 const modelNames = {
   seasonal_naive: "Seasonal naive",
+  trailing_mean: "Trailing 4-week mean",
   exponential_smoothing: "Exponential smoothing",
   gradient_boosting: "Gradient boosting",
   pooled_boosting: "Pooled gradient boosting",
   ets: "Exponential smoothing", ses: "Simple exponential smoothing", hgb: "Gradient boosting"
+};
+const policyNames = {
+  baseline: "Unbuffered 4-week baseline",
+  buffered_baseline: "Buffered 4-week baseline",
+  forecast: "Forecast policy"
 };
 
 function format(value, formatter = number) {
@@ -154,35 +160,74 @@ function policyChart() {
   }
   addSvg(svg, "text", {x: (left + right) / 2, y: height - 5, "text-anchor": "middle", class: "chart-label axis-name"}, "Total holding cost");
 
-  const efficient = plotted.filter(item => item.policy === "forecast" && item.pareto).sort((a, b) => a.holding_cost - b.holding_cost);
-  const frontier = efficient.map(item => `${x(item.holding_cost)},${y(item.lost_unit_rate)}`).join(" ");
-  if (frontier) addSvg(svg, "polyline", {points: frontier, class: "frontier"});
+  const efficient = plotted.filter(item => item.pareto).sort((a, b) => a.holding_cost - b.holding_cost);
+  $("frontier-legend").hidden = efficient.length < 2;
+  if (efficient.length >= 2) {
+    const frontier = efficient.map(item => `${x(item.holding_cost)},${y(item.lost_unit_rate)}`).join(" ");
+    addSvg(svg, "polyline", {points: frontier, class: "frontier"});
+  }
   for (const item of plotted) {
     const cx = x(item.holding_cost);
     const cy = y(item.lost_unit_rate);
-    const baseline = item.policy === "baseline";
-    const selected = isSelectedPolicy(item);
-    if (selected) addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo"});
-    const point = baseline
-      ? addSvg(svg, "rect", {x: cx - 5, y: cy - 5, width: 10, height: 10, transform: `rotate(45 ${cx} ${cy})`, class: "baseline-point"})
-      : addSvg(svg, "circle", {cx, cy, r: 5.5, class: item.pareto ? "efficient-point" : "other-point"});
-    const label = baseline ? "Last 4 weeks baseline" : `Forecast, ${format(item.quantile, percent)} target`;
+    if (isSelectedPolicy(item)) addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo"});
+    let point;
+    if (item.policy === "baseline") {
+      point = addSvg(svg, "rect", {x: cx - 5, y: cy - 5, width: 10, height: 10, transform: `rotate(45 ${cx} ${cy})`, class: "baseline-point"});
+    } else if (item.policy === "buffered_baseline") {
+      point = addSvg(svg, "rect", {x: cx - 6, y: cy - 6, width: 12, height: 12, rx: 2, class: "buffered-point"});
+    } else {
+      point = addSvg(svg, "circle", {cx, cy, r: 5.5, class: "forecast-point"});
+    }
+    const label = Number.isFinite(item.quantile)
+      ? `${policyNames[item.policy]}, ${format(item.quantile, percent)} target`
+      : policyNames[item.policy];
     addSvg(point, "title", {}, `${label}: ${format(item.holding_cost, currency)} holding, ${format(item.lost_unit_rate, percent)} unfilled`);
   }
 }
 
+function matchesSnapshotTarget(item) {
+  return Number.isFinite(item.quantile) && Math.abs(item.quantile - summary.service_quantile) < 1e-8;
+}
+
 function isSelectedPolicy(item) {
-  return item.policy === "forecast" && Number.isFinite(item.quantile) &&
-    Math.abs(item.quantile - summary.service_quantile) < 1e-8;
+  return item.policy === "forecast" && matchesSnapshotTarget(item);
 }
 
 const select = $("sku-select");
 const search = $("sku-search");
 const catalog = new Map(skus.map(product => [String(product.sku), product]));
+const inventoryFields = [$("on-hand"), $("on-order")];
+let inventorySku = null;
+
+function updateOrder() {
+  const product = catalog.get(select.value);
+  if (!product) return;
+  for (const input of inventoryFields) {
+    input.setAttribute("aria-invalid", String(!input.validity.valid));
+  }
+  const valid = inventoryFields.every(input => input.validity.valid);
+  const [onHand, inbound] = inventoryFields.map(input => Number(input.value));
+  const order = valid ? Math.max(0, product.target_stock - onHand - inbound) : null;
+  write("order-quantity", format(order, integer));
+  $("order-units").hidden = !valid;
+  write("inventory-error", valid ? "" : "Enter whole numbers from 0 to 999,999,999.");
+}
+
+function resetInventory() {
+  const product = catalog.get(select.value);
+  if (!product) return;
+  $("on-hand").value = product.on_hand;
+  $("on-order").value = product.on_order;
+  updateOrder();
+}
 
 function renderProduct() {
   const product = catalog.get(select.value);
   $("sku-detail").hidden = !product;
+  if (inventorySku !== select.value) {
+    inventorySku = select.value;
+    resetInventory();
+  }
   if (!product) return;
   write("product-id", `SKU ${product.sku}`);
   write("product-name", product.description || product.sku);
@@ -190,12 +235,12 @@ function renderProduct() {
   write("point-value", `${format(product.point)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
   write("interval-value", `${format(product.lower)} to ${format(product.upper)} units`);
-  for (const field of ["order_quantity", "on_hand", "on_order", "reorder_point", "target_stock"]) {
+  for (const field of ["reorder_point", "target_stock"]) {
     write(field.replaceAll("_", "-"), format(product[field], integer));
   }
   const source = product.inventory_source === "provided"
-    ? "Uses inventory supplied for this SKU."
-    : "Uses assumed inventory for this SKU. Confirm balances before ordering.";
+    ? "Snapshot inventory was supplied for this SKU. Trial balances are temporary."
+    : "Snapshot inventory is assumed. Confirm balances before ordering.";
   write("inventory-source", source);
   const history = product.history || [];
   write("history-range", history.length
@@ -226,19 +271,23 @@ function filterCatalog() {
 function renderPolicies() {
   const table = $("policy-table");
   policies.forEach(item => {
-    const baseline = item.policy === "baseline";
     const selected = isSelectedPolicy(item);
-    const name = baseline ? "Last 4 weeks" : selected ? "Forecast (snapshot)" : "Forecast";
+    const label = selected ? "Forecast policy (snapshot)" : policyNames[item.policy];
     row(table, [
-      name, format(item.quantile, percent), format(item.stockout_rate, percent),
+      label, format(item.quantile, percent), format(item.stockout_rate, percent),
       format(item.lost_unit_rate, percent), format(item.holding_cost, currency), format(item.total_cost, currency)
     ], selected);
   });
+  $("buffered-legend").hidden = !policies.some(item => item.policy === "buffered_baseline");
   const baseline = policies.find(item => item.policy === "baseline");
+  const buffered = policies.find(item => item.policy === "buffered_baseline" && matchesSnapshotTarget(item));
   const chosen = policies.find(isSelectedPolicy);
-  if (baseline && chosen) {
+  if (chosen) {
     const outcome = item => `${format(item.holding_cost, currency)} holding cost and ${format(item.lost_unit_rate, percent)} unfilled demand`;
-    write("policy-highlight", `At the snapshot's ${format(chosen.quantile, percent)} forecast target, the simulation yields ${outcome(chosen)}. The last-4-weeks baseline yields ${outcome(baseline)}.`);
+    const comparison = [`At the snapshot's ${format(chosen.quantile, percent)} protection target, the forecast policy yields ${outcome(chosen)}.`];
+    if (buffered) comparison.push(`At the same target, the buffered baseline yields ${outcome(buffered)}.`);
+    if (baseline) comparison.push(`The unbuffered baseline yields ${outcome(baseline)}.`);
+    write("policy-highlight", comparison.join(" "));
   }
   policyChart();
 }
@@ -265,6 +314,8 @@ if (skus.length) {
   write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.`);
   search.addEventListener("input", filterCatalog);
   select.addEventListener("change", renderProduct);
+  for (const input of inventoryFields) input.addEventListener("input", updateOrder);
+  $("inventory-reset").addEventListener("click", resetInventory);
   filterCatalog();
 }
 const period = `Weeks starting ${date(summary.test_start)} through ${date(summary.test_end)}.`;
@@ -286,8 +337,13 @@ if (metrics.length) {
   dropdown.addEventListener("change", renderMetrics);
   renderMetrics();
 }
-if (summary.dataset && !String(summary.dataset).toLowerCase().includes("online retail ii")) {
-  write("data-credit", `Dataset: ${summary.dataset}`);
+const hasUciCredit = summary.dataset_url === "https://doi.org/10.24432/C5CG6D" ||
+  (!Object.hasOwn(summary, "dataset_url") && ["Online Retail II", "UCI Online Retail II"].includes(summary.dataset));
+if (hasUciCredit) {
+  $("data-credit").hidden = false;
+} else if (summary.dataset) {
+  $("data-source").hidden = false;
+  write("data-source", `Dataset: ${summary.dataset}`);
 }
 if (typeof ResizeObserver !== "undefined") {
   const responsive = new ResizeObserver(entries => {
