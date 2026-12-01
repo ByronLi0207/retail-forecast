@@ -1,0 +1,370 @@
+"""Weekly forecasts and lead-time quantiles with chronological calibration."""
+
+from dataclasses import dataclass
+from math import ceil
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingRegressor
+from threadpoolctl import threadpool_limits
+
+
+MODELS = ("seasonal_naive", "exponential_smoothing", "gradient_boosting")
+SEGMENTS = ("high_volume", "long_tail", "intermittent")
+DEFAULT_POLICY_QUANTILES = (0.50, 0.65, 0.75, 0.85, 0.90, 0.95)
+NOMINAL_COVERAGE = 0.90
+SEASON_LENGTH = 52
+MIN_SEGMENT_RESIDUALS = 20
+
+
+@dataclass
+class ForecastResult:
+    backtest: pd.DataFrame
+    current: pd.DataFrame
+    metrics: pd.DataFrame
+    model: str
+    diagnostics: dict
+
+
+def _weekly_panel(panel):
+    required = {"sku", "week", "units"}
+    if not required.issubset(panel.columns):
+        raise ValueError("Panel must include sku, week and units columns")
+    columns = ["sku", "week", "units"]
+    if "segment" in panel:
+        columns.append("segment")
+    data = panel[columns].copy()
+    if data.empty or data["sku"].isna().any():
+        raise ValueError("Panel must contain at least one SKU and every SKU must be named")
+    data["sku"] = data["sku"].astype(str)
+    data["week"] = pd.to_datetime(data["week"])
+    data["units"] = pd.to_numeric(data["units"])
+    if not np.isfinite(data["units"].to_numpy(dtype=float)).all() or (data["units"] < 0).any():
+        raise ValueError("Weekly units must be finite and nonnegative")
+    if (
+        data["week"].isna().any()
+        or data["week"].dt.tz is not None
+        or data["week"].dt.dayofweek.ne(0).any()
+        or data["week"].ne(data["week"].dt.normalize()).any()
+    ):
+        raise ValueError("Weeks must be timezone-naive Monday dates")
+    if data.duplicated(["sku", "week"]).any():
+        raise ValueError("Panel must contain a single row per SKU and week")
+    demand = data.pivot(index="week", columns="sku", values="units").sort_index()
+    calendar = pd.date_range(demand.index[0], demand.index[-1], freq="W-MON")
+    if len(calendar) != len(demand) or demand.isna().any().any():
+        raise ValueError("Panel must be a dense weekly grid with all SKUs present in every week")
+    return data, demand.astype(float)
+
+
+def _sku_segments(data, history):
+    if "segment" in data:
+        if not data["segment"].isin(SEGMENTS).all():
+            raise ValueError("SKU segments must be high_volume, long_tail or intermittent")
+        if data.groupby("sku")["segment"].nunique().gt(1).any():
+            raise ValueError("Each SKU must have a single preassigned segment")
+        return data.drop_duplicates("sku").set_index("sku")["segment"].reindex(history.columns)
+    intermittent = history.eq(0).mean().ge(0.5)
+    regular_volume = history.sum().loc[~intermittent].sort_values(
+        ascending=False, kind="stable"
+    )
+    high_volume = regular_volume.index[:ceil(len(regular_volume) / 4)]
+    segments = pd.Series("long_tail", index=history.columns)
+    segments.loc[intermittent] = "intermittent"
+    segments.loc[high_volume] = "high_volume"
+    return segments
+
+
+def _forecast_inputs(demand, dates):
+    indexed = demand.reindex(dates)
+    previous = indexed.shift(1)
+    features = [indexed.shift(lag).to_numpy() for lag in (1, 2, 3, 4, 8, 13, 26, 52)]
+    for window in (4, 8, 13, 26):
+        features.append(previous.rolling(window, min_periods=1).mean().to_numpy())
+    for window in (4, 13):
+        features.append(previous.rolling(window, min_periods=1).std(ddof=0).to_numpy())
+    for window in (13, 26):
+        features.append(previous.gt(0).rolling(window, min_periods=1).mean().to_numpy())
+    angle = 2 * np.pi * dates.dayofyear.to_numpy() / 365.2425
+    shape = indexed.shape
+    features.extend(np.broadcast_to(signal[:, None], shape) for signal in (np.sin(angle), np.cos(angle)))
+    return np.stack(features, axis=-1)
+
+
+def _boost(design, target, origin, horizon):
+    """Fit only labels ending strictly before the target week."""
+    stop = origin - horizon + 1
+    training = design[4:stop].reshape(-1, design.shape[-1])
+    labels = target[4:stop].reshape(-1)
+    if len(labels) == 0:
+        return np.full(design.shape[1], target[0].mean())
+    if not labels.any():
+        return np.zeros(design.shape[1])
+    model = HistGradientBoostingRegressor(
+        loss="poisson",
+        max_iter=55,
+        max_leaf_nodes=15,
+        min_samples_leaf=min(20, max(2, len(labels) // 10)),
+        learning_rate=0.08,
+        l2_regularization=1.0,
+        early_stopping=False,
+        random_state=0,
+    )
+    model.fit(training, labels)
+    return model.predict(design[origin])
+
+
+def _seasonal(demand, recent_mean, origin, horizon):
+    offsets = np.arange(horizon)
+    past = origin + offsets - SEASON_LENGTH * (offsets // SEASON_LENGTH + 1)
+    values = np.broadcast_to(recent_mean[origin], (horizon, demand.shape[1])).copy()
+    available = past >= 0
+    values[available] = demand[past[available]]
+    return values.sum(axis=0)
+
+
+def _calibration_pool(errors, in_segment):
+    group = errors[:, in_segment].ravel()
+    if len(group) >= MIN_SEGMENT_RESIDUALS:
+        return np.sort(group), "segment"
+    return np.sort(errors.ravel()), "global"
+
+
+def _interval(point, width, errors):
+    """Use the corrected conformal rank; return missing when no finite rank exists."""
+    rank = ceil((len(errors) + 1) * NOMINAL_COVERAGE)
+    if rank > len(errors):
+        return np.full_like(point, np.nan), np.full_like(point, np.nan)
+    radius = errors[rank - 1] * width
+    return np.maximum(0.0, point - radius), point + radius
+
+
+def _policy_column(level):
+    return f"protection_q{100 * level:.8g}"
+
+
+def _forecast_rows(
+    start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
+    protection, protection_actual, policy_quantiles, calibration_weeks, horizon, winner,
+):
+    weekly_errors = np.abs(actual[start:, :, None] - points[:-1]) / scales[start:-1, :, None]
+    end = len(actual)
+    cumulative_errors = (
+        protection_actual[start:] - protection[:-1]
+    ) / (horizon * scales[start:-1])
+    groups = [(name, segments == name) for name in SEGMENTS if (segments == name).any()]
+    frames = []
+
+    for origin in range(first_test, end + 1):
+        position = origin - start
+        history_start = max(0, position - calibration_weeks)
+        protection_stop = position - horizon + 1
+        protection_start = max(0, protection_stop - calibration_weeks)
+        for model_index, name in enumerate(MODELS):
+            point = points[position, :, model_index]
+            values = {
+                "sku": skus,
+                "week": dates[origin],
+                "segment": segments,
+                "model": name,
+                "point": point,
+                "lower": np.full(len(skus), np.nan),
+                "upper": np.full(len(skus), np.nan),
+                "calibration_n": np.zeros(len(skus), dtype=int),
+                "calibration_pool": np.full(len(skus), "", dtype=object),
+            }
+            if origin < end:
+                values.update({"actual": actual[origin], "mase_scale": mase_scale})
+            if name == winner:
+                values.update({
+                    "protection_point": protection[position],
+                    "protection_calibration_n": np.zeros(len(skus), dtype=int),
+                    "protection_calibration_pool": np.full(len(skus), "", dtype=object),
+                })
+                for level in policy_quantiles:
+                    values[_policy_column(level)] = np.full(len(skus), np.nan)
+                if origin < end:
+                    values["protection_actual"] = protection_actual[origin]
+            for _, in_segment in groups:
+                errors, source = _calibration_pool(
+                    weekly_errors[history_start:position, :, model_index], in_segment
+                )
+                values["lower"][in_segment], values["upper"][in_segment] = _interval(
+                    point[in_segment], scales[origin, in_segment], errors
+                )
+                values["calibration_n"][in_segment] = len(errors)
+                values["calibration_pool"][in_segment] = source
+                if name != winner:
+                    continue
+                errors, source = _calibration_pool(
+                    cumulative_errors[protection_start:protection_stop], in_segment
+                )
+                values["protection_calibration_n"][in_segment] = len(errors)
+                values["protection_calibration_pool"][in_segment] = source
+                for level in policy_quantiles:
+                    offset = errors[ceil(level * len(errors)) - 1]
+                    values[_policy_column(level)][in_segment] = np.maximum(
+                        0.0,
+                        protection[position, in_segment] + offset * horizon * scales[origin, in_segment],
+                    )
+            frames.append(pd.DataFrame(values))
+
+    results = pd.concat(frames, ignore_index=True)
+    current = results.loc[results["week"].eq(dates[-1])].drop(
+        columns=["actual", "mase_scale", "protection_actual"]
+    )
+    backtest = results.loc[results["week"].ne(dates[-1])]
+    return backtest.reset_index(drop=True), current.reset_index(drop=True)
+
+
+def _metric_rows(backtest):
+    rows = []
+    for name in MODELS:
+        all_skus = backtest.loc[backtest["model"].eq(name)]
+        for segment in ("all", *SEGMENTS):
+            group = all_skus if segment == "all" else all_skus.loc[all_skus["segment"].eq(segment)]
+            if group.empty:
+                continue
+            errors = (group["actual"] - group["point"]).abs()
+            demand = group["actual"].sum()
+            scaled_errors = errors / group["mase_scale"]
+            bounds = group.dropna(subset=["lower", "upper"])
+            below = bounds["actual"].lt(bounds["lower"])
+            above = bounds["actual"].gt(bounds["upper"])
+            rows.append({
+                "model": name,
+                "segment": segment,
+                "n": len(group),
+                "wape": errors.sum() / demand if demand else np.nan,
+                "mase": scaled_errors.mean(),
+                "coverage": (~below & ~above).mean(),
+                "mean_width": (bounds["upper"] - bounds["lower"]).mean(),
+                "n_mase": int(scaled_errors.notna().sum()),
+                "n_intervals": len(bounds),
+                "below_lower": below.mean(),
+                "above_upper": above.mean(),
+                "target_coverage": NOMINAL_COVERAGE,
+            })
+    return pd.DataFrame(rows)
+
+
+def _protection_diagnostics(backtest, winner, levels):
+    settled = backtest.loc[backtest["model"].eq(winner)].dropna(subset=["protection_actual"])
+    rows = []
+    for segment in ("all", *SEGMENTS):
+        group = settled if segment == "all" else settled.loc[settled["segment"].eq(segment)]
+        if group.empty:
+            continue
+        for level in levels:
+            residual = group["protection_actual"] - group[_policy_column(level)]
+            rows.append({
+                "segment": segment,
+                "quantile": level,
+                "n": len(group),
+                "coverage": float(residual.le(0).mean()),
+                "pinball_loss": float(np.maximum(level * residual, (level - 1) * residual).mean()),
+            })
+    return rows
+
+
+def run_forecast(
+    panel: pd.DataFrame,
+    *,
+    calibration_weeks: int = 16,
+    test_weeks: int = 16,
+    lead_weeks: int = 1,
+    policy_quantiles: tuple[float, ...] = DEFAULT_POLICY_QUANTILES,
+) -> ForecastResult:
+    """Fit expanding rolling origins, calibrate on settled residuals and score the test period.
+
+    A row dated Monday is issued before that week's demand is known. WAPE selects the
+    operational model using calibration weeks only. MASE uses a fixed per-SKU one-week
+    naive scale from the initial training window. A zero scale yields an undefined value.
+
+    Intervals use normalized absolute out-of-sample errors with the finite-sample
+    conformal rank. Protection quantiles instead use signed direct-horizon errors,
+    whose complete actuals become eligible only once the full horizon has passed.
+    Reported coverage is empirical because panel errors may be serially and
+    cross-sectionally dependent.
+    """
+    if calibration_weeks < 1 or test_weeks < 1 or lead_weeks < 0:
+        raise ValueError("Calibration and test weeks must be positive and lead weeks nonnegative")
+    horizon = lead_weeks + 1
+    if horizon > calibration_weeks:
+        raise ValueError("Calibration weeks must be at least the lead-plus-review horizon")
+    columns = [_policy_column(q) for q in policy_quantiles]
+    if not columns or len(set(columns)) != len(columns) or not all(0 < q < 1 for q in policy_quantiles):
+        raise ValueError("Policy quantiles must be distinct probabilities strictly between 0 and 1")
+
+    data, demand = _weekly_panel(panel)
+    first_test = len(demand) - test_weeks
+    start = first_test - calibration_weeks
+    if start < max(8, horizon + 4):
+        raise ValueError("More initial training weeks are needed before calibration and test")
+    dates = pd.date_range(demand.index[0], periods=len(demand) + 1, freq="W-MON")
+    skus = demand.columns.to_numpy()
+    segments = _sku_segments(data, demand.iloc[:start]).to_numpy()
+    actual = demand.to_numpy()
+    previous = demand.reindex(dates).shift(1)
+    recent_mean = previous.rolling(4, min_periods=1).mean().to_numpy()
+    scales = previous.rolling(13, min_periods=1).mean().clip(lower=1.0).to_numpy()
+    ses = previous.ewm(alpha=0.3, adjust=False).mean().to_numpy()
+    design = _forecast_inputs(demand, dates)
+
+    # Each week's feature snapshot uses only information available at that origin.
+    origins = range(start, len(demand) + 1)
+    points = np.empty((len(origins), len(skus), len(MODELS)))
+    protection_actual = pd.DataFrame(actual[::-1]).rolling(horizon).sum().to_numpy()[::-1]
+    with threadpool_limits(limits=1):
+        for position, origin in enumerate(origins):
+            points[position, :, 0] = _seasonal(actual, recent_mean, origin, 1)
+            points[position, :, 1] = ses[origin]
+            points[position, :, 2] = _boost(design, actual, origin, 1)
+
+        known = actual[start:first_test]
+        totals = np.abs(known[:, :, None] - points[:calibration_weeks]).sum(axis=(0, 1))
+        winner_index = int(totals.argmin())
+        winner = MODELS[winner_index]
+        if horizon == 1:
+            protection = points[:, :, winner_index].copy()
+        elif winner_index == 0:
+            protection = np.stack([
+                _seasonal(actual, recent_mean, origin, horizon) for origin in origins
+            ])
+        elif winner_index == 1:
+            protection = horizon * ses[start:]
+        else:
+            protection = np.stack([
+                _boost(design, protection_actual, origin, horizon) for origin in origins
+            ])
+
+    mase_scale = np.abs(np.diff(actual[:start], axis=0)).mean(axis=0)
+    mase_scale[mase_scale == 0.0] = np.nan
+    backtest, current = _forecast_rows(
+        start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
+        protection, protection_actual, policy_quantiles, calibration_weeks, horizon, winner,
+    )
+    total_demand = known.sum()
+    selection = {
+        "criterion": "calibration_wape" if total_demand else "calibration_mae",
+        "start": dates[start].date().isoformat(),
+        "end": dates[first_test - 1].date().isoformat(),
+        "model": winner,
+        "candidate_wape": {
+            name: float(error / total_demand) if total_demand else None
+            for name, error in zip(MODELS, totals)
+        },
+        "candidate_mae": {
+            name: float(error / known.size) for name, error in zip(MODELS, totals)
+        },
+    }
+    diagnostics = {
+        "selection": selection,
+        "nominal_coverage": NOMINAL_COVERAGE,
+        "calibration_weeks": calibration_weeks,
+        "minimum_segment_residuals": MIN_SEGMENT_RESIDUALS,
+        "protection_weeks": horizon,
+        "policy_quantiles": list(policy_quantiles),
+        "protection_quantile_metrics": _protection_diagnostics(backtest, winner, policy_quantiles),
+    }
+    return ForecastResult(backtest, current, _metric_rows(backtest), winner, diagnostics)

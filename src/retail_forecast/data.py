@@ -1,0 +1,200 @@
+"""Convert invoice lines to a weekly sales panel with an auditable cohort."""
+
+from dataclasses import dataclass
+from pathlib import Path
+import unicodedata
+
+import numpy as np
+import pandas as pd
+
+FIELDS = ["Invoice", "StockCode", "Description", "Quantity", "InvoiceDate", "Price"]
+RENAME = dict(zip(FIELDS, ("invoice", "sku", "description", "units", "date", "price")))
+MAX_PRICE_GBP = 1_000
+SEGMENTS = ("high_volume", "long_tail", "intermittent")
+
+
+@dataclass
+class PreparedData:
+    panel: pd.DataFrame
+    catalog: pd.DataFrame
+    audit: dict
+
+
+def read_workbook(path: Path) -> pd.DataFrame:
+    """Load both published sheets while excluding all customer fields."""
+    sheets = pd.read_excel(
+        path,
+        sheet_name=None,
+        engine="calamine",
+        usecols=FIELDS,
+        dtype={"Invoice": "string", "StockCode": "string", "Description": "string"},
+    )
+    early, late = sheets["Year 2009-2010"], sheets["Year 2010-2011"]
+    first_overlap = late["InvoiceDate"].min()
+    last_overlap = early["InvoiceDate"].max()
+    early_copy = early["InvoiceDate"].ge(first_overlap)
+    late_copy = late["InvoiceDate"].le(last_overlap)
+    early_overlap = early.loc[early_copy].sort_values(FIELDS).reset_index(drop=True)
+    late_overlap = late.loc[late_copy].sort_values(FIELDS).reset_index(drop=True)
+    if not early_overlap.equals(late_overlap):
+        raise ValueError("The workbook sheets disagree on their published date overlap.")
+    joined = pd.concat([early.loc[~early_copy], late], ignore_index=True).rename(columns=RENAME)
+    joined.attrs["overlap_rows_removed"] = len(early_overlap)
+    return joined
+
+
+def clean_invoice_lines(raw: pd.DataFrame) -> tuple:
+    """Remove non-sales rows using ordered, mutually exclusive rejection reasons."""
+    date = pd.to_datetime(raw["date"], errors="coerce")
+    invoice = raw["invoice"].astype("string").str.strip().str.upper()
+    sku = raw["sku"].astype("string").str.strip().str.upper()
+    units = pd.to_numeric(raw["units"], errors="coerce")
+    price = pd.to_numeric(raw["price"], errors="coerce")
+    rules = {
+        "invalid_date": date.isna(),
+        "cancellation_or_return": invoice.str.startswith("C", na=False) | units.lt(0),
+        "non_merchandise_code": ~(
+            invoice.str.fullmatch(r"[0-9]{6}", na=False)
+            & sku.str.fullmatch(r"[0-9]{5}[A-Z]{0,4}", na=False)
+        ),
+        "invalid_quantity": ~np.isfinite(units) | units.le(0) | units.mod(1).ne(0),
+        "invalid_price": ~np.isfinite(price) | price.le(0) | price.gt(MAX_PRICE_GBP),
+    }
+    reject = pd.Series(False, index=raw.index)
+    overlap = raw.attrs.get("overlap_rows_removed", 0)
+    audit = {"raw_rows": len(raw) + overlap, "overlap_rows_removed": overlap, "rows_after_sheet_overlap": len(raw)}
+    for reason, mask in rules.items():
+        matched = mask.fillna(True) & ~reject
+        audit[reason] = int(matched.sum())
+        reject |= matched
+    keep = ~reject
+    sales = pd.DataFrame(
+        {
+            "sku": sku[keep],
+            "description": raw.loc[keep, "description"],
+            "units": units[keep].astype("int64"),
+            "date": date[keep],
+        }
+    )
+    audit["clean_sales_rows"] = len(sales)
+    return sales, audit
+
+
+def _description(value: str) -> str:
+    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+    if any(character in text for character in ("@", "/", "\\")):
+        return ""
+    return " ".join(text.split()).title()[:100]
+
+
+def read_availability(path: Path) -> pd.DataFrame:
+    """Read confirmed unavailable SKU-weeks. A row asserts an incomplete sales opportunity."""
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if set(frame.columns) != {"sku", "week"}:
+        raise ValueError("Availability CSV must have exactly the columns sku,week.")
+    frame["sku"] = frame["sku"].str.strip().str.upper()
+    dates = pd.to_datetime(frame["week"], format="%Y-%m-%d", errors="coerce")
+    if (
+        not frame["sku"].str.fullmatch(r"[0-9]{5}[A-Z]{0,4}").all()
+        or not frame["week"].str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
+        or dates.isna().any()
+        or dates.dt.dayofweek.ne(0).any()
+    ):
+        raise ValueError("Availability rows require a product SKU and a Monday in YYYY-MM-DD format.")
+    return frame.assign(week=dates).drop_duplicates()
+
+
+def _pick_cohort(initial: pd.DataFrame, weeks: pd.DatetimeIndex, limit: int) -> pd.DataFrame:
+    rank = initial.groupby("sku", sort=True, observed=True).agg(
+        units_in_selection=("units", "sum"), sale_weeks=("week", "size"), first_sale=("week", "min")
+    )
+    rank = rank.loc[(rank["sale_weeks"] >= 6) & (rank["first_sale"] <= weeks[7])].reset_index()
+    rank = rank.sort_values(["units_in_selection", "sku"], ascending=[False, True]).reset_index(drop=True)
+    intermittent = rank["sale_weeks"] * 2 <= len(weeks)
+    regular = rank.loc[~intermittent]
+    high_volume = regular.index[:int(np.ceil(len(regular) / 5))]
+    rank["segment"] = "long_tail"
+    rank.loc[high_volume, "segment"] = "high_volume"
+    rank.loc[intermittent, "segment"] = "intermittent"
+    chosen = []
+    for segment in SEGMENTS:
+        candidates = rank.loc[rank["segment"] == segment]
+        if segment == "high_volume" or len(candidates) <= limit:
+            chosen.append(candidates.head(limit))
+        else:
+            sample_indices = np.linspace(0, len(candidates) - 1, limit, dtype=int)
+            chosen.append(candidates.iloc[sample_indices])
+    return pd.concat(chosen).sort_index()
+
+
+def prepare_data(
+    raw: pd.DataFrame,
+    *,
+    calibration_weeks: int = 16,
+    test_weeks: int = 16,
+    skus_per_segment: int = 80,
+    availability: pd.DataFrame = None,
+) -> PreparedData:
+    """Freeze the cohort from the initial period, then build a common weekly grid."""
+    if calibration_weeks < 4 or test_weeks < 4 or skus_per_segment < 1:
+        raise ValueError("Use at least four calibration and test weeks and one SKU per segment.")
+    dates = pd.to_datetime(raw["date"], errors="coerce").dropna()
+    if dates.empty:
+        raise ValueError("The input contains no valid dates.")
+    first = dates.min().normalize()
+    last = dates.max().normalize()
+    starts = pd.date_range(first, last - pd.Timedelta(days=6), freq="W-MON")
+    cutoff = len(starts) - calibration_weeks - test_weeks
+    if cutoff < 16:
+        raise ValueError("The panel needs at least 16 full weeks before calibration and test.")
+    sales, audit = clean_invoice_lines(raw)
+    sales["week"] = sales["date"].dt.to_period("W-SUN").dt.start_time
+    full = sales.loc[sales["week"].isin(starts)]
+    weekly = full.groupby(["sku", "week"], observed=True)["units"].sum().reset_index()
+    initial = weekly.loc[weekly["week"] < starts[cutoff]]
+    cohort = _pick_cohort(initial, starts[:cutoff], skus_per_segment)
+    availability_rows = 0
+    quarantined = 0
+    if availability is not None:
+        relevant = availability.loc[availability["week"].isin(starts)]
+        availability_rows = len(relevant)
+        excluded = cohort["sku"].isin(relevant["sku"])
+        quarantined = int(excluded.sum())
+        cohort = cohort.loc[~excluded]
+    if cohort.empty:
+        raise ValueError("No SKUs have enough history after availability screening.")
+
+    history = full.loc[(full["week"] < starts[cutoff]) & full["sku"].isin(cohort["sku"])]
+    labels = history[["sku", "description"]].dropna().copy()
+    labels["description"] = labels["description"].map(_description)
+    names = (
+        labels.loc[labels["description"].ne("")]
+        .groupby(["sku", "description"], observed=True).size().rename("count").reset_index()
+        .sort_values(["sku", "count", "description"], ascending=[True, False, True])
+        .drop_duplicates("sku")
+        .set_index("sku")["description"]
+    )
+    catalog = cohort.assign(description=cohort["sku"].map(names).fillna("")).reset_index(drop=True)
+
+    index = pd.MultiIndex.from_product([catalog["sku"], starts], names=["sku", "week"])
+    panel = weekly.set_index(["sku", "week"]).reindex(index, fill_value=0).reset_index()
+    panel["segment"] = panel["sku"].map(catalog.set_index("sku")["segment"])
+    zero = panel["units"].eq(0)
+    run = (~zero).groupby(panel["sku"]).cumsum()
+    panel["zero_sales_run_weeks"] = zero.groupby([panel["sku"], run]).cumsum().astype(int)
+    audit.update(
+        full_week_sales_rows=len(full),
+        partial_week_sales_rows=len(sales) - len(full),
+        first_full_week=starts[0].date().isoformat(),
+        last_full_week=starts[-1].date().isoformat(),
+        selection_end=starts[cutoff - 1].date().isoformat(),
+        full_weeks=len(starts),
+        clean_merchandise_skus=int(weekly["sku"].nunique()),
+        modeled_skus=len(catalog),
+        verified_unavailable_rows=availability_rows,
+        quarantined_skus=quarantined,
+        zero_sales_sku_weeks=int(zero.sum()),
+        weeks_in_zero_run_at_least_four=int(panel["zero_sales_run_weeks"].ge(4).sum()),
+        segment_counts={key: int(catalog["segment"].eq(key).sum()) for key in SEGMENTS},
+    )
+    return PreparedData(panel, catalog, audit)

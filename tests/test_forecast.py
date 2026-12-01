@@ -1,0 +1,108 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from retail_forecast.forecast import run_forecast
+
+
+def sample_panel(weeks=38):
+    dates = pd.date_range("2019-01-07", periods=weeks, freq="W-MON")
+    rows = []
+    for index, week in enumerate(dates):
+        rows.extend([
+            ("A", week, 30 + index % 7, "high_volume"),
+            ("B", week, 3 + index % 5, "long_tail"),
+            ("C", week, 11 * (index % 4 == 0), "intermittent"),
+        ])
+    return pd.DataFrame(rows, columns=["sku", "week", "units", "segment"])
+
+
+def predict(panel):
+    return run_forecast(panel, calibration_weeks=10, test_weeks=4, lead_weeks=2)
+
+
+def test_target_week_actuals_and_operational_quantiles():
+    panel = sample_panel()
+    result = predict(panel)
+    backtest = result.backtest
+    assert set(backtest["model"]) == {
+        "seasonal_naive", "exponential_smoothing", "gradient_boosting",
+    }
+    assert set(backtest["week"]) == set(panel["week"].unique()[-4:])
+    assert len(backtest) == 36
+    expected_actual = panel.set_index(["sku", "week"])["units"]
+    observed = backtest.set_index(["sku", "week"])["actual"]
+    assert observed.eq(expected_actual.reindex(observed.index)).all()
+    assert result.current["week"].nunique() == 1
+    assert result.current["week"].iloc[0] == panel["week"].max() + pd.Timedelta(weeks=1)
+    operational = result.current.loc[result.current["model"].eq(result.model)]
+    quantiles = operational[[f"protection_q{q}" for q in (50, 65, 75, 85, 90, 95)]]
+    assert len(operational) == 3
+    assert np.isfinite(quantiles.to_numpy()).all()
+    assert (quantiles.to_numpy() >= 0).all()
+    assert (np.diff(quantiles.to_numpy(), axis=1) >= 0).all()
+
+
+def test_future_observations_cannot_change_earlier_forecasts():
+    panel = sample_panel()
+    first_test_week = panel["week"].unique()[-4]
+    altered = panel.copy()
+    altered.loc[altered["week"].ge(first_test_week), "units"] += 10_000
+    original, perturbed = predict(panel), predict(altered)
+    assert original.model == perturbed.model
+    assert original.diagnostics["selection"] == perturbed.diagnostics["selection"]
+    columns = ["sku", "model", "point", "lower", "upper", "protection_q85"]
+    pd.testing.assert_frame_equal(
+        original.backtest.loc[original.backtest["week"].eq(first_test_week), columns],
+        perturbed.backtest.loc[perturbed.backtest["week"].eq(first_test_week), columns],
+    )
+
+
+def test_cumulative_errors_only_enter_pool_after_full_horizon_is_observed():
+    panel = sample_panel()
+    first_test_week = panel["week"].unique()[-4]
+    result = predict(panel)
+    operational = result.backtest.query("model == @result.model")
+    rows = operational.loc[operational["week"].eq(first_test_week)].set_index("sku")
+    assert rows.loc["A", "protection_actual"] == 97
+    assert rows.loc["B", "protection_actual"] == 14
+    assert rows.loc["C", "protection_actual"] == 11
+    # Ten calibration origins, three SKUs and two open origins at this cutoff.
+    assert (rows["protection_calibration_n"] == 24).all()
+    assert rows["protection_calibration_pool"].eq("global").all()
+    assert rows["calibration_n"].eq(30).all()
+    assert operational.groupby("week")["protection_actual"].count().tolist() == [3, 3, 0, 0]
+
+
+def test_seasonal_naive_uses_exact_52_week_lag():
+    panel = sample_panel(weeks=66)
+    result = predict(panel)
+    snapshot = result.current.query("model == 'seasonal_naive'").set_index("sku")
+    lagged = panel.loc[panel["week"].eq(snapshot["week"].iloc[0] - pd.Timedelta(weeks=52))]
+    assert snapshot["point"].eq(lagged.set_index("sku")["units"]).all()
+
+
+def test_reports_undefined_mase_for_constant_skus():
+    panel = sample_panel()
+    panel.loc[panel["sku"].eq("C"), "units"] = 0
+    result = predict(panel)
+    segment = result.metrics.query("segment == 'intermittent'")
+    assert segment["mase"].isna().all()
+    assert segment["wape"].isna().all()
+    assert segment["coverage"].notna().all()
+
+
+def test_incomplete_weekly_grid_is_rejected():
+    with pytest.raises(ValueError, match="dense weekly grid"):
+        predict(sample_panel().iloc[1:])
+
+
+def test_too_few_residuals_leaves_weekly_interval_unavailable():
+    panel = sample_panel().query("sku == 'A'")
+    result = run_forecast(panel, calibration_weeks=3, test_weeks=4)
+    assert result.backtest["lower"].isna().all()
+    assert result.backtest["upper"].isna().all()
+    assert result.metrics["n_intervals"].eq(0).all()
+    assert result.metrics["coverage"].isna().all()
+    operational = result.backtest.query("model == @result.model")
+    assert np.isfinite(operational["protection_q95"]).all()
