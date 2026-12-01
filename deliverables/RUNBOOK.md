@@ -11,6 +11,22 @@ uv run --locked retail-forecast run
 
 The first run downloads the public UCI Online Retail II archive into `.cache/data/` and verifies its SHA-256 digest. Later runs reuse the verified archive. Each Monday label denotes one complete Monday-to-Sunday sales week. The purchase plan applies to the next Monday in that historical series. Find the date and run settings in `build/run_audit.json` under `replenishment`.
 
+## Pilot on retailer weekly sales
+
+```bash
+uv run --locked retail-forecast run \
+  --weekly-sales examples/weekly_sales.csv \
+  --output build-pilot
+```
+
+The four-SKU example is synthetic. Replace its path with a private CSV for a pilot. Use exactly `sku,week,units`. A SKU starts with a letter or digit and may contain up to 40 ASCII letters, digits, dots, underscores or hyphens in total. Codes are normalized to uppercase. Each week must be a Monday in `YYYY-MM-DD`, and units are nonnegative whole counts of at most nine digits. Include a row for every SKU on every consecutive Monday and write explicit zeros. Always end with the last fully observed week. The next Monday is the forecast date.
+
+Default settings require at least 48 full weeks, including 16 before calibration, 16 for calibration and 16 for the test. Shorter pilots can change both evaluation windows with `--calibration-weeks` and `--test-weeks`. SKU selection uses the initial training weeks. A SKU needs sales in the first eight training weeks and at least six positive training weeks. Check the retained cohort in `purchase_plan.csv`. For more history and steadier annual comparisons, supply at least 52 weeks before calibration and test.
+
+The pilot reads the CSV without contacting UCI and includes its checksum in the audit. Use a separate output directory for each private scenario and keep it out of published demo assets.
+
+## Test lead time and cost assumptions
+
 For a scenario, give the run its own output directory so the original remains available for comparison. The CLI supports supplier leads of one to four weeks and the six protection quantiles shown in the default frontier.
 
 ```bash
@@ -22,7 +38,7 @@ uv run --locked retail-forecast run \
   --shortage-cost 1.50
 ```
 
-Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. These values change the replay cost totals. `--service-quantile` selects the purchase plan policy. The frontier evaluates all six forecast quantiles in every run.
+Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. These values change the replay cost totals. `--service-quantile` selects the purchase plan policy. Each run evaluates the plain four-week mean and all six quantiles for both forecast methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
 
 ## Review and export
 
@@ -30,7 +46,7 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 | --- | --- |
 | `index.html` | Open in a browser for model comparisons, the holding cost versus lost-units frontier, dated SKU history, and order recommendations. |
 | `purchase_plan.csv` | Check `inventory_source`, `on_hand`, `on_order`, `target_stock`, and `order_quantity` for each SKU before using the quantity. |
-| `policy_frontier.csv` | Compare the four-week sales baseline with the six forecast quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
+| `policy_frontier.csv` | Compare the plain four-week mean with its six buffered quantiles and the selected forecasting model's six buffered quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
 | `metrics.csv` | Compare MASE, WAPE, and realized prediction interval coverage by model and demand segment. A blank metric indicates an undefined denominator. |
 | `forecasts.csv` | Inspect the next-week point estimate and 90% prediction interval for each model. Protection quantiles for the selected model cover supplier lead time plus one review week. |
 | `backtest.parquet` | Audit the rolling test predictions against matched observed sales and identify the cases used to compute coverage. |
@@ -81,6 +97,8 @@ curl -fsS "http://127.0.0.1:8000/v1/skus/$sku?on_hand=24&on_order=12"
 
 The API reloads a successfully replaced snapshot at the same path. Start it with a different path to serve a separate scenario. The static dashboard opens directly from `build/index.html`. The published-demo entry point is `docs/index.html` and can be hosted on GitHub Pages as static content.
 
+In the dashboard, enter on-hand and inbound counts to try an order and use **Reset to snapshot** to restore the saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts.
+
 ## Run the same snapshot in Docker
 
 Build the image and mount separate host directories for results and the verified source cache.
@@ -108,4 +126,6 @@ On systems where the mounted directories require your host identity, add `-u "$(
 
 - For an interrupted first download, rerun with the same `--cache` directory to reuse the verified cache or continue the partial download. A checksum mismatch calls for checking the published source and the recorded digest.
 - For an inventory upload error, check the header, SKU membership in the modeled catalog, duplicate rows, and whole-unit quantities. For availability input, check the Monday date labels.
-- For an incomplete output or a failed generation command, rerun and confirm all expected files before restarting the API or copying the dashboard. Run `uv run --locked pytest -q` to check the local installation.
+- Release artifacts are written as a complete generation under `build/.runs/`. The atomic `build/current` symlink switches readers to the new run after generation finishes. Familiar paths such as `build/index.html` follow that pointer. Use a macOS or Linux output filesystem that supports symbolic links.
+- When copying several outputs together while the batch may run again, resolve `build/current` once and read each file from that specific run directory. Previous runs are kept for inspection and can be removed once readers have finished with them. A failed rerun leaves the active generation in place.
+- Run `uv run --locked pytest -q` to check the local installation. After rebuilding the default public demo, run `uv run --locked python scripts/check_outputs.py build --compare-release` to compare its metrics, replay and embedded dashboard data with this release.

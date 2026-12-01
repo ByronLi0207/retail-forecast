@@ -9,11 +9,11 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 
-from .forecast import DEFAULT_POLICY_QUANTILES, ForecastResult
+from .forecast import DEFAULT_POLICY_QUANTILES, TRAILING_MEAN_MODEL, TRAILING_MEAN_WEEKS, ForecastResult
 
 
 SERVICE_QUANTILES = DEFAULT_POLICY_QUANTILES
-BASELINE_LOOKBACK = 4
+BASELINE_LOOKBACK = TRAILING_MEAN_WEEKS
 
 
 @dataclass
@@ -93,6 +93,62 @@ def _replay(
     }
 
 
+def _replay_targets(demand, targets, opening, lead_weeks, holding_cost, shortage_cost):
+    return {
+        policy: _replay(demand, levels, opening, lead_weeks, holding_cost, shortage_cost)
+        for policy, levels in targets.items()
+    }
+
+
+def _cost_sensitivity(
+    demand, targets, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary,
+):
+    scenarios = (
+        ("low_shortage_cost", 0.5, 0, 100),
+        ("high_shortage_cost", 2.0, 0, 100),
+        ("terminal_holding_week", 1.0, 1, 100),
+        ("lower_opening_stock", 1.0, 0, 80),
+        ("higher_opening_stock", 1.0, 0, 120),
+    )
+    results = []
+    for name, shortage_multiplier, terminal_weeks, opening_percent in scenarios:
+        scenario_opening = opening
+        replays = primary
+        if opening_percent != 100:
+            # Round each SKU to the nearest whole unit within the replay's integer range.
+            scenario_opening = np.array([
+                min((int(units) * opening_percent + 50) // 100, np.iinfo(np.int64).max)
+                for units in opening
+            ], dtype=np.int64)
+            replays = _replay_targets(
+                demand, targets, scenario_opening, lead_weeks, holding_cost, shortage_cost,
+            )
+        shortage_rate = float(shortage_cost * shortage_multiplier)
+        costs = {
+            policy: (
+                (replay["holding_unit_weeks"] + terminal_weeks * replay["ending_on_hand_units"])
+                * holding_cost
+                + replay["lost_units"] * shortage_rate
+            )
+            for policy, replay in replays.items()
+        }
+        # Keep the first policy in published replay order if modeled costs tie.
+        lowest_policy, lowest_quantile = min(costs, key=costs.get)
+        results.append({
+            "scenario": name,
+            "opening_on_hand_units": sum(map(int, scenario_opening)),
+            "opening_on_hand_multiplier": opening_percent / 100,
+            "shortage_cost_per_unit": shortage_rate,
+            "terminal_holding_weeks": terminal_weeks,
+            "lowest_cost_policy": lowest_policy,
+            "lowest_cost_quantile": lowest_quantile,
+            "lowest_total_cost": float(costs[(lowest_policy, lowest_quantile)]),
+            "forecast_total_cost": float(costs[("forecast", service_quantile)]),
+            "buffered_baseline_total_cost": float(costs[("buffered_baseline", service_quantile)]),
+        })
+    return results
+
+
 def _recommend(
     current: pd.DataFrame,
     prior_mean: pd.DataFrame,
@@ -139,9 +195,10 @@ def run_inventory(
 ) -> InventoryResult:
     """Replay all policies over the same weeks and recommend current buy quantities.
 
-    Forecast targets are quantiles of demand over the entire protection window
-    (supplier lead time plus one week between reviews). Orders arrive before
-    demand in the due week. Unfilled units leave the system as lost sales.
+    Both calibrated policies use quantiles of demand over the entire protection
+    window (supplier lead time plus one week between reviews). The unbuffered
+    baseline uses the trailing mean times that window length. Orders arrive
+    before demand in the due week. Unfilled units count as lost sales.
     """
     if isinstance(lead_weeks, bool) or not isinstance(lead_weeks, Integral) or lead_weeks < 1:
         raise ValueError("lead_weeks must be a positive whole number")
@@ -155,6 +212,7 @@ def run_inventory(
         raise ValueError("The forecast protection horizon must equal supplier lead time plus one review week")
 
     replay = forecast.backtest.loc[forecast.backtest["model"].eq(forecast.model)]
+    buffered = forecast.backtest.loc[forecast.backtest["model"].eq(TRAILING_MEAN_MODEL)]
     current = forecast.current.loc[forecast.current["model"].eq(forecast.model)]
     if replay.empty or current["week"].nunique() != 1:
         raise ValueError("The selected forecast model needs historical rows and one current origin")
@@ -163,6 +221,9 @@ def run_inventory(
         raise ValueError("Forecasts must include protection targets for all inventory policy quantiles")
 
     observed = replay.pivot(index="week", columns="sku", values="actual").sort_index()
+    benchmark_observed = buffered.pivot(index="week", columns="sku", values="actual").sort_index()
+    if not benchmark_observed.equals(observed):
+        raise ValueError("The trailing mean benchmark must match the selected model's replay actuals")
     weeks = observed.index
     if not weeks.equals(pd.date_range(weeks[0], weeks[-1], freq="W-MON", name="week")):
         raise ValueError("Replay weeks must be contiguous Mondays")
@@ -183,15 +244,19 @@ def run_inventory(
         baseline_weekly_mean * protection_weeks, "Baseline four-week sales history", round_up=True
     )
     opening = baseline_targets[0]
-    baseline = _replay(demand, baseline_targets, opening, lead_weeks, holding_cost, shortage_cost)
-    rows = [{"policy": "baseline", "quantile": None, **baseline}]
-    for quantile in SERVICE_QUANTILES:
-        targets = replay.pivot(index="week", columns="sku", values=_target_column(quantile))
-        targets = targets.reindex_like(observed)
-        target_units = _unit_array(targets, f"Protection targets at {quantile:.0%}", round_up=True)
-        metrics = _replay(demand, target_units, opening, lead_weeks, holding_cost, shortage_cost)
-        rows.append({"policy": "forecast", "quantile": quantile, **metrics})
+    targets_by_policy = {("baseline", None): baseline_targets}
+    for policy, history in (("forecast", replay), ("buffered_baseline", buffered)):
+        for quantile in SERVICE_QUANTILES:
+            targets = history.pivot(index="week", columns="sku", values=_target_column(quantile))
+            targets_by_policy[(policy, quantile)] = _unit_array(
+                targets.reindex_like(observed), f"{policy} protection targets at {quantile:.0%}", round_up=True
+            )
 
+    primary = _replay_targets(demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost)
+    rows = [
+        {"policy": policy, "quantile": quantile, **metrics}
+        for (policy, quantile), metrics in primary.items()
+    ]
     policies = pd.DataFrame(rows)
     # All rows face identical demand, so comparing lost counts also compares lost-unit rates.
     costs = policies["holding_cost"].to_numpy()
@@ -215,5 +280,8 @@ def run_inventory(
         "current_week": current_week.date().isoformat(),
         "opening_on_hand_units": int(opening.sum()),
         "opening_on_order_units": 0,
+        "cost_sensitivity": _cost_sensitivity(
+            demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary,
+        ),
     }
     return InventoryResult(policies, recommendations, settings)

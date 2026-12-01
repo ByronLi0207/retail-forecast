@@ -8,7 +8,7 @@ from urllib.error import URLError
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="retail-forecast", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="Download the verified source and produce all artifacts.")
+    run = commands.add_parser("run", help="Build artifacts from the public benchmark or a weekly sales CSV.")
     run.add_argument("--output", type=Path, default=Path("build"))
     run.add_argument("--cache", type=Path, default=Path(".cache/data"))
     run.add_argument("--calibration-weeks", type=int, default=16)
@@ -19,6 +19,7 @@ def main(argv=None):
     run.add_argument("--holding-cost", type=float, default=0.08, help="GBP per unit held for one week.")
     run.add_argument("--shortage-cost", type=float, default=1.50, help="GBP per unit of simulated unmet sales.")
     run.add_argument("--inventory", type=Path, help="CSV with sku,on_hand,on_order columns.")
+    run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
@@ -46,7 +47,9 @@ def main(argv=None):
     try:
         payload = run_pipeline(
             arguments.output, arguments.cache, settings,
-            inventory_path=arguments.inventory, availability_path=arguments.availability,
+            inventory_path=arguments.inventory,
+            availability_path=arguments.availability,
+            weekly_sales_path=arguments.weekly_sales,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")

@@ -6,12 +6,16 @@ import pytest
 from retail_forecast.inventory import order_quantity, run_inventory
 
 
-def sample_run(history, actual, quantiles, *, forecast_horizon=None, **options):
+def sample_run(history, actual, quantiles, *, forecast_horizon=None, buffered_quantiles=None, **options):
     weeks = pd.date_range("2011-01-03", periods=len(history) + len(actual) + 1, freq="W-MON")
     panel = pd.DataFrame({"sku": "A", "week": weeks[:-1], "units": history + actual})
     forecasts = {"sku": "A", "model": "gradient_boosting", "segment": "high_volume"}
     forecasts.update({f"protection_q{q}": target for q, target in quantiles.items()})
     backtest = pd.DataFrame({**forecasts, "week": weeks[len(history):-1], "actual": actual})
+    buffered = backtest.assign(model="trailing_mean")
+    for quantile, target in (quantiles if buffered_quantiles is None else buffered_quantiles).items():
+        buffered[f"protection_q{quantile}"] = target
+    backtest = pd.concat([backtest, buffered], ignore_index=True)
     current = pd.DataFrame([{**forecasts, "week": weeks[-1]}])
     horizon = options.get("lead_weeks", 1) + 1 if forecast_horizon is None else forecast_horizon
     forecast = SimpleNamespace(
@@ -24,7 +28,7 @@ def test_weekly_replay_uses_same_opening_stock_and_strictly_prior_sales():
     quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
     result = sample_run([4, 4, 4, 4], [7, 9, 2], quantiles)
     baseline = result.policies.query("policy == 'baseline'").iloc[0]
-    forecast = result.policies.query("quantile == 0.85").iloc[0]
+    forecast = result.policies.query("policy == 'forecast' and quantile == 0.85").iloc[0]
     assert baseline.units == forecast.units == 18
     assert baseline.lost_units == 8
     assert baseline.stockout_rate == pytest.approx(1 / 3)
@@ -40,11 +44,11 @@ def test_two_week_lead_time_keeps_outstanding_units_in_inventory_position():
     result = sample_run(
         [0, 0, 0, 0], [1, 1, 5, 0], {50: 0, 65: 1, 75: 3, 85: 5, 90: 7, 95: 9}, lead_weeks=2
     )
-    forecast = result.policies.query("quantile == 0.85").iloc[0]
+    forecast = result.policies.query("policy == 'forecast' and quantile == 0.85").iloc[0]
     assert forecast.lost_units == 2
     assert forecast.holding_cost == 0
     assert forecast.pareto
-    assert not result.policies.query("quantile == 0.95").iloc[0].pareto
+    assert not result.policies.query("policy == 'forecast' and quantile == 0.95").iloc[0].pareto
 
 
 def test_current_recommendation_uses_provided_inventory_position_when_available():
@@ -83,3 +87,43 @@ def test_protection_quantiles_must_match_the_supplier_lead_time():
     quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
     with pytest.raises(ValueError, match="protection horizon"):
         sample_run([4, 4, 4, 4], [7, 9, 2], quantiles, forecast_horizon=2, lead_weeks=2)
+
+
+
+def test_buffered_baseline_uses_matched_quantiles_and_the_shared_opening_stock():
+    forecast_grid = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
+    buffered_grid = dict.fromkeys(forecast_grid, 8)
+    result = sample_run([4, 4, 4, 4], [7, 9, 2], forecast_grid, buffered_quantiles=buffered_grid)
+    forecast = result.policies.query("policy == 'forecast'")
+    buffered = result.policies.query("policy == 'buffered_baseline'")
+    assert len(result.policies) == 13
+    assert forecast["quantile"].tolist() == buffered["quantile"].tolist()
+    assert buffered["lost_units"].eq(8).all()
+    assert buffered["holding_cost"].eq(0.48).all()
+    assert buffered["units"].eq(18).all()
+    assert result.settings["opening_on_hand_units"] == 8
+
+
+def test_cost_sensitivity_reprices_scenarios_and_replays_opening_changes():
+    forecast_grid = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
+    buffered_grid = dict.fromkeys(forecast_grid, 8)
+    result = sample_run([4, 4, 4, 4], [7, 9, 2], forecast_grid, buffered_quantiles=buffered_grid)
+    scenarios = {row["scenario"]: row for row in result.settings["cost_sensitivity"]}
+    values = {
+        "low_shortage_cost": (8, 3.48, 6.48),
+        "high_shortage_cost": (8, 12.48, 24.48),
+        "terminal_holding_week": (8, 6.88, 12.88),
+        "lower_opening_stock": (6, 6.32, 12.32),
+        "higher_opening_stock": (10, 6.64, 9.48),
+    }
+    assert set(scenarios) == set(values)
+    for scenario, (opening, forecast_cost, buffered_cost) in values.items():
+        row = scenarios[scenario]
+        assert row["opening_on_hand_units"] == opening
+        assert row["forecast_total_cost"] == pytest.approx(forecast_cost)
+        assert row["buffered_baseline_total_cost"] == pytest.approx(buffered_cost)
+        assert row["lowest_cost_policy"] == "forecast"
+        assert row["lowest_cost_quantile"] == 0.50
+        assert row["lowest_total_cost"] == pytest.approx(forecast_cost)
+    assert result.settings["opening_on_hand_units"] == 8
+    assert len(result.policies) == 13

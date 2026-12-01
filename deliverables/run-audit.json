@@ -228,6 +228,176 @@
         "coverage": 0.9416666666666667,
         "pinball_loss": 2.5044373422348913
       }
+    ],
+    "buffered_baseline_quantile_metrics": [
+      {
+        "segment": "all",
+        "quantile": 0.5,
+        "n": 3600,
+        "coverage": 0.6522222222222223,
+        "pinball_loss": 53.591611496143614
+      },
+      {
+        "segment": "all",
+        "quantile": 0.65,
+        "n": 3600,
+        "coverage": 0.695,
+        "pinball_loss": 53.91836674588844
+      },
+      {
+        "segment": "all",
+        "quantile": 0.75,
+        "n": 3600,
+        "coverage": 0.7619444444444444,
+        "pinball_loss": 50.34806698854681
+      },
+      {
+        "segment": "all",
+        "quantile": 0.85,
+        "n": 3600,
+        "coverage": 0.835,
+        "pinball_loss": 42.05406736817485
+      },
+      {
+        "segment": "all",
+        "quantile": 0.9,
+        "n": 3600,
+        "coverage": 0.8902777777777777,
+        "pinball_loss": 35.176897332337994
+      },
+      {
+        "segment": "all",
+        "quantile": 0.95,
+        "n": 3600,
+        "coverage": 0.9469444444444445,
+        "pinball_loss": 26.131757047466227
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.5125,
+        "pinball_loss": 142.7571261550975
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.6258333333333334,
+        "pinball_loss": 142.88529556461975
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.7225,
+        "pinball_loss": 132.38609356242432
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8291666666666667,
+        "pinball_loss": 109.28501955164856
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.89,
+        "pinball_loss": 91.01943572555635
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.945,
+        "pinball_loss": 67.19914625673938
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.6291666666666667,
+        "pinball_loss": 13.8
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.6441666666666667,
+        "pinball_loss": 14.03690883971222
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.7483333333333333,
+        "pinball_loss": 13.415086569882797
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8425,
+        "pinball_loss": 11.872213938061964
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.9008333333333334,
+        "pinball_loss": 10.573438950884972
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.9541666666666667,
+        "pinball_loss": 8.729295378832113
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.815,
+        "pinball_loss": 4.217708333333333
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.815,
+        "pinball_loss": 4.832895833333334
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.815,
+        "pinball_loss": 5.2430208333333335
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8333333333333334,
+        "pinball_loss": 5.004968614814022
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.88,
+        "pinball_loss": 3.937817320572652
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.9416666666666667,
+        "pinball_loss": 2.4668295068271813
+      }
     ]
   },
   "replenishment": {
@@ -243,6 +413,68 @@
     "end_week": "2011-11-28",
     "current_week": "2011-12-05",
     "opening_on_hand_units": 48532,
-    "opening_on_order_units": 0
+    "opening_on_order_units": 0,
+    "cost_sensitivity": [
+      {
+        "scenario": "low_shortage_cost",
+        "opening_on_hand_units": 48532,
+        "opening_on_hand_multiplier": 1.0,
+        "shortage_cost_per_unit": 0.75,
+        "terminal_holding_weeks": 0,
+        "lowest_cost_policy": "forecast",
+        "lowest_cost_quantile": 0.85,
+        "lowest_total_cost": 85429.31,
+        "forecast_total_cost": 85429.31,
+        "buffered_baseline_total_cost": 85707.16
+      },
+      {
+        "scenario": "high_shortage_cost",
+        "opening_on_hand_units": 48532,
+        "opening_on_hand_multiplier": 1.0,
+        "shortage_cost_per_unit": 3.0,
+        "terminal_holding_weeks": 0,
+        "lowest_cost_policy": "buffered_baseline",
+        "lowest_cost_quantile": 0.95,
+        "lowest_total_cost": 165595.16,
+        "forecast_total_cost": 201837.56,
+        "buffered_baseline_total_cost": 193824.16
+      },
+      {
+        "scenario": "terminal_holding_week",
+        "opening_on_hand_units": 48532,
+        "opening_on_hand_multiplier": 1.0,
+        "shortage_cost_per_unit": 1.5,
+        "terminal_holding_weeks": 1,
+        "lowest_cost_policy": "buffered_baseline",
+        "lowest_cost_quantile": 0.9,
+        "lowest_total_cost": 122719.08,
+        "forecast_total_cost": 127927.9,
+        "buffered_baseline_total_cost": 125720.16
+      },
+      {
+        "scenario": "lower_opening_stock",
+        "opening_on_hand_units": 38832,
+        "opening_on_hand_multiplier": 0.8,
+        "shortage_cost_per_unit": 1.5,
+        "terminal_holding_weeks": 0,
+        "lowest_cost_policy": "buffered_baseline",
+        "lowest_cost_quantile": 0.9,
+        "lowest_total_cost": 117580.08,
+        "forecast_total_cost": 124432.94,
+        "buffered_baseline_total_cost": 121979.66
+      },
+      {
+        "scenario": "higher_opening_stock",
+        "opening_on_hand_units": 58232,
+        "opening_on_hand_multiplier": 1.2,
+        "shortage_cost_per_unit": 1.5,
+        "terminal_holding_weeks": 0,
+        "lowest_cost_policy": "buffered_baseline",
+        "lowest_cost_quantile": 0.9,
+        "lowest_total_cost": 117236.52,
+        "forecast_total_cost": 124593.68,
+        "buffered_baseline_total_cost": 121856.06
+      }
+    ]
   }
 }

@@ -1,5 +1,6 @@
-"""Convert invoice lines to a weekly sales panel with an auditable cohort."""
+"""Validate sales inputs and build a weekly panel with an auditable cohort."""
 
+import csv
 from dataclasses import dataclass
 from pathlib import Path
 import unicodedata
@@ -87,21 +88,69 @@ def _description(value: str) -> str:
     return " ".join(text.split()).title()[:100]
 
 
+def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataFrame:
+    """Require a known header and exactly the declared number of fields on every record."""
+    rows = []
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            reader = csv.reader(source, strict=True)
+            header = next(reader, [])
+            if len(header) != len(fields) or set(header) != set(fields):
+                raise ValueError(f"{label} CSV must have exactly the columns {','.join(fields)}.")
+            for number, row in enumerate(reader, start=2):
+                if len(row) != len(header):
+                    raise ValueError(f"{label} CSV record {number} must have {len(header)} fields.")
+                rows.append(row)
+    except csv.Error as exc:
+        raise ValueError(f"{label} CSV has malformed quoting near line {reader.line_num}.") from exc
+    frame = pd.DataFrame(rows, columns=header, dtype="string")
+    codes = frame["sku"].str.strip()
+    frame["sku"] = codes.str.upper()
+    if not codes.str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}").all():
+        raise ValueError(f"{label} CSV has an invalid SKU. Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens.")
+    return frame
+
+
+def _monday_dates(values: pd.Series) -> pd.Series:
+    dates = pd.to_datetime(values, format="%Y-%m-%d", errors="coerce")
+    if not values.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").all() or dates.isna().any() or dates.dt.dayofweek.ne(0).any():
+        raise ValueError("Week values must be Mondays in YYYY-MM-DD format.")
+    return dates
+
+
+def _unit_counts(values: pd.Series) -> pd.Series:
+    if not values.str.fullmatch(r"[0-9]{1,9}").all():
+        raise ValueError(f"{values.name} must contain nonnegative whole units of at most nine digits.")
+    return values.astype("int64")
+
+
 def read_availability(path: Path) -> pd.DataFrame:
     """Read confirmed unavailable SKU-weeks. A row asserts an incomplete sales opportunity."""
-    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
-    if set(frame.columns) != {"sku", "week"}:
-        raise ValueError("Availability CSV must have exactly the columns sku,week.")
-    frame["sku"] = frame["sku"].str.strip().str.upper()
-    dates = pd.to_datetime(frame["week"], format="%Y-%m-%d", errors="coerce")
-    if (
-        not frame["sku"].str.fullmatch(r"[0-9]{5}[A-Z]{0,4}").all()
-        or not frame["week"].str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
-        or dates.isna().any()
-        or dates.dt.dayofweek.ne(0).any()
-    ):
-        raise ValueError("Availability rows require a product SKU and a Monday in YYYY-MM-DD format.")
-    return frame.assign(week=dates).drop_duplicates()
+    frame = read_csv_fields(path, ("sku", "week"), "Availability")
+    return frame.assign(week=_monday_dates(frame["week"])).drop_duplicates()
+
+
+def read_inventory(path: Path) -> pd.DataFrame:
+    frame = read_csv_fields(path, ("sku", "on_hand", "on_order"), "Inventory")
+    if frame["sku"].duplicated().any():
+        raise ValueError("Inventory CSV needs unique SKUs.")
+    return frame.assign(on_hand=_unit_counts(frame["on_hand"]), on_order=_unit_counts(frame["on_order"]))
+
+
+def read_weekly_sales(path: Path) -> pd.DataFrame:
+    """Read a complete Monday-starting SKU panel, with explicit zero-sale weeks."""
+    frame = read_csv_fields(path, ("sku", "week", "units"), "Weekly sales")
+    if frame.empty:
+        raise ValueError("Weekly sales CSV needs at least one data record.")
+    sales = frame.assign(week=_monday_dates(frame["week"]), units=_unit_counts(frame["units"]))
+    if sales.duplicated(["sku", "week"]).any():
+        raise ValueError("Weekly sales CSV contains a duplicate SKU and week.")
+    weeks = pd.DatetimeIndex(sales["week"].unique()).sort_values()
+    if not weeks.equals(pd.date_range(weeks[0], weeks[-1], freq="W-MON")):
+        raise ValueError("Weekly sales CSV must contain consecutive Mondays.")
+    if len(sales) != len(weeks) * sales["sku"].nunique():
+        raise ValueError("Weekly sales CSV must include each SKU in every week, with explicit zeros.")
+    return sales
 
 
 def _pick_cohort(initial: pd.DataFrame, weeks: pd.DatetimeIndex, limit: int) -> pd.DataFrame:
@@ -136,22 +185,41 @@ def prepare_data(
     availability: pd.DataFrame = None,
 ) -> PreparedData:
     """Freeze the cohort from the initial period, then build a common weekly grid."""
-    if calibration_weeks < 4 or test_weeks < 4 or skus_per_segment < 1:
-        raise ValueError("Use at least four calibration and test weeks and one SKU per segment.")
     dates = pd.to_datetime(raw["date"], errors="coerce").dropna()
     if dates.empty:
         raise ValueError("The input contains no valid dates.")
     first = dates.min().normalize()
     last = dates.max().normalize()
     starts = pd.date_range(first, last - pd.Timedelta(days=6), freq="W-MON")
-    cutoff = len(starts) - calibration_weeks - test_weeks
-    if cutoff < 16:
-        raise ValueError("The panel needs at least 16 full weeks before calibration and test.")
     sales, audit = clean_invoice_lines(raw)
     sales["week"] = sales["date"].dt.to_period("W-SUN").dt.start_time
     full = sales.loc[sales["week"].isin(starts)]
     weekly = full.groupby(["sku", "week"], observed=True)["units"].sum().reset_index()
-    initial = weekly.loc[weekly["week"] < starts[cutoff]]
+    audit.update(full_week_sales_rows=len(full), partial_week_sales_rows=len(sales) - len(full))
+    return _build_panel(weekly, full, starts, audit, calibration_weeks, test_weeks, skus_per_segment, availability)
+
+
+def prepare_weekly_sales(
+    sales: pd.DataFrame,
+    *,
+    calibration_weeks: int = 16,
+    test_weeks: int = 16,
+    skus_per_segment: int = 80,
+    availability: pd.DataFrame = None,
+) -> PreparedData:
+    """Apply the same training-only cohort and calendar rules to validated weekly input."""
+    starts = pd.DatetimeIndex(sales["week"].unique()).sort_values()
+    audit = {"weekly_csv_rows": len(sales), "full_week_sales_rows": len(sales), "partial_week_sales_rows": 0}
+    return _build_panel(sales, None, starts, audit, calibration_weeks, test_weeks, skus_per_segment, availability)
+
+
+def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_weeks, skus_per_segment, availability):
+    if calibration_weeks < 4 or test_weeks < 4 or skus_per_segment < 1:
+        raise ValueError("Use at least four calibration and test weeks and one SKU per segment.")
+    cutoff = len(starts) - calibration_weeks - test_weeks
+    if cutoff < 16:
+        raise ValueError("The panel needs at least 16 full weeks before calibration and test.")
+    initial = weekly.loc[(weekly["week"] < starts[cutoff]) & weekly["units"].gt(0)]
     cohort = _pick_cohort(initial, starts[:cutoff], skus_per_segment)
     availability_rows = 0
     quarantined = 0
@@ -164,27 +232,19 @@ def prepare_data(
     if cohort.empty:
         raise ValueError("No SKUs have enough history after availability screening.")
 
-    history = full.loc[(full["week"] < starts[cutoff]) & full["sku"].isin(cohort["sku"])]
-    labels = history[["sku", "description"]].dropna().copy()
-    labels["description"] = labels["description"].map(_description)
-    names = (
-        labels.loc[labels["description"].ne("")]
-        .groupby(["sku", "description"], observed=True).size().rename("count").reset_index()
-        .sort_values(["sku", "count", "description"], ascending=[True, False, True])
-        .drop_duplicates("sku")
-        .set_index("sku")["description"]
-    )
-    catalog = cohort.assign(description=cohort["sku"].map(names).fillna("")).reset_index(drop=True)
+    catalog = cohort.assign(
+        description="" if sale_lines is None else cohort["sku"].map(
+            _training_descriptions(sale_lines, starts[cutoff], cohort["sku"])
+        ).fillna("")
+    ).reset_index(drop=True)
 
     index = pd.MultiIndex.from_product([catalog["sku"], starts], names=["sku", "week"])
-    panel = weekly.set_index(["sku", "week"]).reindex(index, fill_value=0).reset_index()
+    panel = weekly.set_index(["sku", "week"])[["units"]].reindex(index, fill_value=0).reset_index()
     panel["segment"] = panel["sku"].map(catalog.set_index("sku")["segment"])
     zero = panel["units"].eq(0)
     run = (~zero).groupby(panel["sku"]).cumsum()
     panel["zero_sales_run_weeks"] = zero.groupby([panel["sku"], run]).cumsum().astype(int)
     audit.update(
-        full_week_sales_rows=len(full),
-        partial_week_sales_rows=len(sales) - len(full),
         first_full_week=starts[0].date().isoformat(),
         last_full_week=starts[-1].date().isoformat(),
         selection_end=starts[cutoff - 1].date().isoformat(),
@@ -198,3 +258,16 @@ def prepare_data(
         segment_counts={key: int(catalog["segment"].eq(key).sum()) for key in SEGMENTS},
     )
     return PreparedData(panel, catalog, audit)
+
+
+def _training_descriptions(sale_lines, cutoff, skus):
+    mask = (sale_lines["week"] < cutoff) & sale_lines["sku"].isin(skus)
+    labels = sale_lines.loc[mask, ["sku", "description"]].dropna().copy()
+    labels["description"] = labels["description"].map(_description)
+    return (
+        labels.loc[labels["description"].ne("")]
+        .groupby(["sku", "description"], observed=True).size().rename("count").reset_index()
+        .sort_values(["sku", "count", "description"], ascending=[True, False, True])
+        .drop_duplicates("sku")
+        .set_index("sku")["description"]
+    )

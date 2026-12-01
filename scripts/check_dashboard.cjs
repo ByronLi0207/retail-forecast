@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { chromium } = require("playwright");
+
+async function main(file) {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
+  try {
+    const page = await browser.newPage({ locale: "en-GB" });
+    const errors = [];
+    const externalRequests = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route(/^https?:/, route => {
+      externalRequests.push(route.request().url());
+      return route.abort();
+    });
+    await page.goto(pathToFileURL(path.resolve(file)).href);
+    const snapshot = JSON.parse(await page.locator("#run-data").textContent());
+    const search = page.getByRole("searchbox", { name: "Search catalog" });
+    const picker = page.getByRole("combobox", { name: "Select product" });
+    const products = picker.locator("option");
+    const initialCount = await products.count();
+    assert.equal(initialCount, snapshot.skus.length);
+    assert.ok(initialCount > 1);
+    const sku = (await products.last().getAttribute("value"));
+    await search.fill(sku);
+    const filteredCount = await products.count();
+    assert.ok(filteredCount > 0 && filteredCount < initialCount, "Search narrows the catalog");
+    await picker.selectOption(sku);
+    assert.equal(await page.locator("#product-id").textContent(), `SKU ${sku}`);
+    assert.equal(await page.locator("#demand-chart svg").count(), 1);
+
+    const order = page.locator("#order-quantity");
+    const snapshotOrder = await order.textContent();
+    const onHand = page.getByRole("textbox", { name: "On hand (units)" });
+    const inbound = page.getByRole("textbox", { name: "Inbound (units)" });
+    await onHand.fill("0");
+    await inbound.fill("0");
+    assert.equal(await order.textContent(), await page.locator("#target-stock").textContent());
+    await onHand.fill("999999999");
+    assert.equal(await order.textContent(), "0");
+    await onHand.fill("-1");
+    assert.equal(await onHand.getAttribute("aria-invalid"), "true");
+    await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
+    assert.equal(await order.textContent(), snapshotOrder);
+
+    await search.fill("zzz-no-such-stock-code-zzz");
+    assert.equal(await products.count(), 0);
+    assert.ok(await page.getByText("No products match your search.").isVisible());
+    await search.clear();
+    assert.equal(await products.count(), initialCount);
+
+    const segment = page.getByRole("combobox", { name: "Demand segment" });
+    const metrics = page.locator("#evaluation-table tr");
+    const defaultRows = await metrics.allTextContents();
+    await segment.selectOption("high_volume");
+    assert.equal(await metrics.count(), snapshot.metrics.filter(item => item.segment === "high_volume").length);
+    assert.notDeepEqual(await metrics.allTextContents(), defaultRows);
+    assert.equal(await page.locator("#policy-table tr").count(), snapshot.policies.length);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+    console.log(`Verified ${initialCount} offline SKU options, catalog search, inventory what-if and segment selection.`);
+  } finally {
+    await browser.close();
+  }
+}
+
+main(process.argv[2] || "docs/index.html").catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
