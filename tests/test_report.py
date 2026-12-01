@@ -1,0 +1,85 @@
+"""Checks for the figures the buyer sees in the generated handover."""
+
+from pypdf import PdfReader
+
+from retail_forecast.report import write_report
+
+
+def policy(method, quantile, cost):
+    return {
+        "policy": method,
+        "quantile": quantile,
+        "stockout_rate": 0.1,
+        "lost_units": 4,
+        "lost_unit_rate": 0.05,
+        "holding_cost": cost - 100,
+        "shortage_cost": 100,
+        "total_cost": cost,
+        "ending_on_hand_units": 50,
+        "pareto": False,
+    }
+
+
+def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
+    summary = {
+        "dataset": "Retailer weekly sales",
+        "dataset_url": None,
+        "model": "exponential_smoothing",
+        "planning_policy": "buffered_baseline",
+        "planning_model": "trailing_mean",
+        "training_skus": 3,
+        "clean_skus": 8,
+        "review_skus": 2,
+        "review_zero_weeks": 8,
+        "test_start": "2024-07-01",
+        "test_end": "2024-07-22",
+        "lead_weeks": 1,
+        "review_weeks": 1,
+        "service_quantile": 0.85,
+        "interval_level": 0.90,
+        "holding_cost": 0.08,
+        "shortage_cost": 1.5,
+    }
+    winner = {
+        "model": "exponential_smoothing",
+        "segment": "all",
+        "n": 12,
+        "wape": 0.24,
+        "mase": 0.8,
+        "coverage": 7 / 9,
+        "above_upper": 1 / 9,
+        "n_intervals": 9,
+        "mean_width": 16,
+    }
+    coverage = {"segment": "all", "quantile": 0.85, "n": 8, "coverage": 0.50}
+    payload = {
+        "summary": summary,
+        "metrics": [winner, {**winner, "model": "trailing_mean", "wape": 0.4}],
+        "policies": [
+            policy("baseline", None, 1_450),
+            policy("forecast", 0.85, 1_200),
+            policy("buffered_baseline", 0.85, 1_000),
+            policy("forecast", 0.90, 950),
+            policy("buffered_baseline", 0.90, 900),
+        ],
+        "calibration": {
+            "protection_quantile_metrics": [coverage],
+            "buffered_baseline_quantile_metrics": [{**coverage, "coverage": 0.75}],
+        },
+    }
+    path = tmp_path / "summary.pdf"
+    write_report(path, payload, {"weekly_csv_rows": 50, "full_weeks": 16})
+
+    reader = PdfReader(path)
+    assert len(reader.pages) == 2
+    buyer, diagnostics = [" ".join(page.extract_text().split()) for page in reader.pages]
+    assert "CHEAPEST TESTED GBP 900 Buffered Q90" in buyer
+    assert "CONFIGURED POLICY GBP 1,000 Buffered Q85" in buyer
+    assert "FORECAST Q90 GBP 950" in buyer
+    assert "3 of 8 cleaned SKUs" in buyer
+    assert "Retailer weekly sales" in buyer
+    assert "Online Retail II" not in buyer
+    assert "12 24.0% 0.80 77.8% 11.1% 9 16.00" in diagnostics
+    assert "WAPE is total absolute error divided by total observed units." in diagnostics
+    assert "The configured 2-week Buffered Q85 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
+    assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics

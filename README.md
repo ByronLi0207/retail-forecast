@@ -10,13 +10,15 @@ A buying team can look up a SKU, see its recent sales and next-week prediction i
 
 ## Results from the public data run
 
-The default run evaluates **240 SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period model comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE** and **90.0% empirical coverage** across 3,840 held-out forecasts. The weekly intervals missed above the upper bound **7.7%** of the time and below the lower bound **2.2%**. See [the generated metrics](deliverables/forecast-metrics.csv) for all four methods and demand segments.
+The default run evaluates **240 of 4,675 cleaned SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE**. The nominal 90% intervals covered **90.0%** of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound **7.7%** of the time and fell below the lower bound **2.2%** of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](deliverables/forecast-metrics.csv) cover all four methods and demand segments.
 
-| Held-out segment | SKU-weeks | WAPE | MASE | 90% interval coverage |
-| --- | ---: | ---: | ---: | ---: |
-| High volume | 1,280 | 53.5% | 0.69 | 89.7% |
-| Long tail | 1,280 | 87.2% | 0.75 | 91.0% |
-| Intermittent | 1,280 | 71.6% | 1.04 | 89.4% |
+| Held-out segment | Valid intervals | WAPE | MASE | Coverage | Above upper | Mean width |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| High volume | 1,280 | 53.5% | 0.69 | 89.7% | 8.8% | 636 units |
+| Long tail | 1,280 | 87.2% | 0.75 | 91.0% | 7.7% | 52 units |
+| Intermittent | 1,280 | 71.6% | 1.04 | 89.4% | 6.8% | 10 units |
+
+The WAPE edge varied across two earlier retrospective 16-week blocks. The selected forecast scored **72.6% versus 71.5%** for the four-week mean in the earlier block, and **62.3% versus 64.2%** in the next block. Each block refits its own training-only cohort and compares both methods on the same SKU-weeks. See the [paired calendar-block results](deliverables/calendar-block-validation.json) for segment errors and matched Q85 replay costs.
 
 | Replenishment replay | Unmet units | SKU-weeks with a stockout | Holding cost | Total modeled cost |
 | --- | ---: | ---: | ---: | ---: |
@@ -27,6 +29,8 @@ The default run evaluates **240 SKUs** over **16 weekly origins**, from the week
 | Forecast Q90 | 9.2% | 7.1% | GBP 61,977 | GBP 118,604 |
 
 With the same quantile calibration, Forecast Q85 incurred **GBP 2,486 more** modeled cost than the buffered mean at Q85. Relative to the unbuffered mean, it lowered modeled cost by **GBP 68,239 (35.5%)**, combining the forecast change and the safety buffer. Buffered Q90 achieved the lowest cost on this tested grid under GBP 0.08 per ending unit-week and GBP 1.50 per unmet unit. The forecast's Q85 target covered **83.2%** of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](deliverables/policy-frontier.csv) and [calibration and cost sensitivity audit](deliverables/run-audit.json).
+
+Purchase plans expose the last sale week and flag items after eight consecutive zero-sales weeks. Quantities for flagged items require manual activity and availability review.
 
 ## Run it
 
@@ -45,6 +49,8 @@ uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv --o
 uv run --locked pytest
 ```
 
+To build orders with the buffered four-week mean, add `--planning-method buffered-mean --service-quantile 0.90` to the batch command. The replay still evaluates both policy families. For a dated inventory run, supply the on-hand and receipt files described in the [analyst runbook](deliverables/RUNBOOK.md#supply-inventory-and-availability-inputs).
+
 Start the read-only API from the same generated snapshot.
 
 ```sh
@@ -54,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS 'http://127.0.0.1:8000/v1/skus/21212?on_hand=200&on_order=100'
 ```
 
-The override supplies both inventory counts and recalculates the order without editing the snapshot. Visit `http://127.0.0.1:8000/docs` for the OpenAPI interface. To serve the static demo, point GitHub Pages at the `docs/` folder or open its `index.html` locally. The API, batch run and dashboard use CPU and require no account or API key.
+The override supplies both inventory counts at the forecast review date and recalculates the order without editing the snapshot. Count only receipts due within the protection window. Visit `http://127.0.0.1:8000/docs` for the OpenAPI interface. To serve the static demo, point GitHub Pages at the `docs/` folder or open its `index.html` locally. The API, batch run and dashboard use CPU and require no account or API key.
 
 ## Data and license
 

@@ -1,9 +1,10 @@
-.git
-.venv
-.cache
-build
-data
-.pytest_cache
-**/__pycache__
-docs
-deliverables
+# Include only the package build inputs. Mount pilot inputs at runtime.
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/retail_forecast/*.py
+!src/retail_forecast/assets/dashboard.html
+!src/retail_forecast/assets/dashboard.css
+!src/retail_forecast/assets/dashboard.js

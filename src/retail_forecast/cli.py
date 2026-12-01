@@ -18,7 +18,9 @@ def main(argv=None):
     run.add_argument("--service-quantile", type=float, choices=(0.50, 0.65, 0.75, 0.85, 0.90, 0.95), default=0.85)
     run.add_argument("--holding-cost", type=float, default=0.08, help="GBP per unit held for one week.")
     run.add_argument("--shortage-cost", type=float, default=1.50, help="GBP per unit of simulated unmet sales.")
-    run.add_argument("--inventory", type=Path, help="CSV with sku,on_hand,on_order columns.")
+    run.add_argument("--inventory", type=Path, help="Dated stock CSV with sku,as_of,on_hand columns.")
+    run.add_argument("--inbound", type=Path, help="Future receipt CSV with sku,due_week,units columns.")
+    run.add_argument("--planning-method", choices=("forecast", "buffered-mean"), default="forecast")
     run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
@@ -43,6 +45,7 @@ def main(argv=None):
         service_quantile=arguments.service_quantile,
         holding_cost=arguments.holding_cost,
         shortage_cost=arguments.shortage_cost,
+        planning_policy="buffered_baseline" if arguments.planning_method == "buffered-mean" else "forecast",
     )
     try:
         payload = run_pipeline(
@@ -50,6 +53,7 @@ def main(argv=None):
             inventory_path=arguments.inventory,
             availability_path=arguments.availability,
             weekly_sales_path=arguments.weekly_sales,
+            inbound_path=arguments.inbound,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")
@@ -59,6 +63,8 @@ def main(argv=None):
     coverage_label = f"{coverage:.1%}" if coverage is not None else "unavailable"
     print(f"Modeled {summary['training_skus']} SKUs. Rolling test: {summary['test_start']} to {summary['test_end']}.")
     print(f"Selected {summary['model']}; empirical 90% interval coverage: {coverage_label}.")
+    print(f"Purchase plan: {summary['planning_model']}, Q{100 * summary['service_quantile']:.0f}. "
+          f"{summary['review_skus']} SKUs require activity review.")
     print(f"Forecast week {summary['forecast_week']}. Dashboard and handover available in {arguments.output}.")
 
 

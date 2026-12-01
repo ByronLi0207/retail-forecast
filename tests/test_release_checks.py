@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import pytest
+from reportlab.pdfgen.canvas import Canvas
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -16,6 +17,28 @@ def test_artifact_comparison_tolerates_roundoff_and_rejects_different_counts():
         compare({"sku_count": 10000000}, {"sku_count": 10000001})
     with pytest.raises(AssertionError, match="model"):
         compare({"model": "seasonal_naive"}, {"model": "exponential_smoothing"})
+
+
+def test_pdf_comparison_ignores_document_metadata_and_detects_changed_figures(tmp_path):
+    release_checks = runpy.run_path(str(SCRIPTS / "check_outputs.py"))
+
+    def make_pdf(name, units, author):
+        path = tmp_path / name
+        canvas = Canvas(str(path))
+        canvas.setAuthor(author)
+        canvas.drawString(40, 750, f"Ending stock: {units} units")
+        canvas.save()
+        return path
+
+    expected = make_pdf("expected.pdf", 123, "Original author")
+    same_text = make_pdf("same-text.pdf", 123, "Other metadata")
+    changed = make_pdf("changed.pdf", 124, "Other metadata")
+    assert expected.read_bytes() != same_text.read_bytes()
+    payload = release_checks["pdf_payload"]
+    compare = release_checks["compare_payloads"]
+    compare(payload(same_text), payload(expected), "executive-summary.pdf")
+    with pytest.raises(AssertionError, match=r"executive-summary\.pdf\[0\]"):
+        compare(payload(changed), payload(expected), "executive-summary.pdf")
 
 
 def test_workstation_paths_and_credentials_in_other_reachable_branch_are_redacted(tmp_path):

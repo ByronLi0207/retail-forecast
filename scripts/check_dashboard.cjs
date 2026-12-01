@@ -3,10 +3,9 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 
-async function main(file) {
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
+async function checkDashboard(browser, file) {
+  const page = await browser.newPage({ locale: "en-GB" });
   try {
-    const page = await browser.newPage({ locale: "en-GB" });
     const errors = [];
     const externalRequests = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -59,13 +58,23 @@ async function main(file) {
     assert.equal(await page.locator("#policy-table tr").count(), snapshot.policies.length);
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
-    console.log(`Verified ${initialCount} offline SKU options, catalog search, inventory what-if and segment selection.`);
+    console.log(`${file}: verified ${initialCount} offline SKU options, catalog search, inventory what-if and segment selection.`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function main(files) {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
+  try {
+    for (const file of files) await checkDashboard(browser, file);
   } finally {
     await browser.close();
   }
 }
 
-main(process.argv[2] || "docs/index.html").catch(error => {
+const files = process.argv.slice(2);
+main(files.length ? files : ["docs/index.html"]).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

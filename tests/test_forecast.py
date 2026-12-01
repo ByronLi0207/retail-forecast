@@ -123,3 +123,17 @@ def test_trailing_mean_benchmarks_four_prior_weeks_and_remains_outside_model_sel
     assert scores["wape"].notna().all()
     assert result.model != "trailing_mean"
     assert "trailing_mean" not in result.diagnostics["selection"]["candidate_wape"]
+
+
+def test_benchmark_reports_calibration_error_outside_candidate_scores():
+    panel = sample_panel().query("sku == 'A'").copy()
+    panel["units"] = range(len(panel))
+    result = predict(panel)
+    selection = result.diagnostics["selection"]
+    benchmark = selection["benchmark"]
+    assert benchmark["model"] == "trailing_mean"
+    # Weeks numbered 24 through 33 sum to 285; the trailing mean misses by 2.5 each week.
+    assert benchmark["wape"] == pytest.approx(25 / 285)
+    assert benchmark["mae"] == pytest.approx(2.5)
+    assert "trailing_mean" not in selection["candidate_wape"]
+    assert "trailing_mean" not in selection["candidate_mae"]

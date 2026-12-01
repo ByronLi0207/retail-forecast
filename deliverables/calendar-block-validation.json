@@ -1,0 +1,140 @@
+{
+  "dataset": "UCI Online Retail II",
+  "source_archive_url": "https://archive.ics.uci.edu/static/public/502/online%2Bretail%2Bii.zip",
+  "source_archive_sha256": "572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb",
+  "status": "retrospective",
+  "interpretation": "Two earlier blocks added after the main benchmark was inspected. Each cohort and model are selected using only data available before its test period. The Q85 comparison and cost rates are fixed across blocks. These blocks provide retrospective evidence.",
+  "calibration_weeks": 16,
+  "test_weeks_per_block": 16,
+  "sku_limit_per_segment": 80,
+  "lead_weeks": 1,
+  "review_weeks": 1,
+  "service_quantile": 0.85,
+  "holding_cost_gbp_per_unit_week": 0.08,
+  "shortage_cost_gbp_per_unit": 1.5,
+  "main_test_start": "2011-08-15",
+  "blocks": [
+    {
+      "first_excluded_source_date": "2011-04-18",
+      "training_end": "2010-08-30",
+      "calibration_start": "2010-09-06",
+      "calibration_end": "2010-12-20",
+      "test_start": "2010-12-27",
+      "test_end": "2011-04-11",
+      "forecast_model": "gradient_boosting",
+      "paired_point_metrics": [
+        {
+          "segment": "all",
+          "skus": 240,
+          "sku_weeks": 3840,
+          "observed_units": 301228,
+          "forecast_wape": 0.7263094,
+          "trailing_mean_wape": 0.71499246,
+          "wape_difference_forecast_minus_trailing_mean": 0.01131694
+        },
+        {
+          "segment": "high_volume",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 283809,
+          "forecast_wape": 0.68394869,
+          "trailing_mean_wape": 0.69694143,
+          "wape_difference_forecast_minus_trailing_mean": -0.01299274
+        },
+        {
+          "segment": "long_tail",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 14213,
+          "forecast_wape": 1.1276806,
+          "trailing_mean_wape": 0.936836,
+          "wape_difference_forecast_minus_trailing_mean": 0.19084461
+        },
+        {
+          "segment": "intermittent",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 3206,
+          "forecast_wape": 2.69688399,
+          "trailing_mean_wape": 1.32946039,
+          "wape_difference_forecast_minus_trailing_mean": 1.3674236
+        }
+      ],
+      "opening_on_hand_units": 43365,
+      "matched_q85_policy_costs": {
+        "forecast": {
+          "lost_unit_rate": 0.14829299,
+          "holding_cost_gbp": 40159.76,
+          "total_cost_gbp": 107164.76
+        },
+        "buffered_baseline": {
+          "lost_unit_rate": 0.1240157,
+          "holding_cost_gbp": 46195.44,
+          "total_cost_gbp": 102230.94
+        }
+      },
+      "q85_cost_difference_forecast_minus_buffered_gbp": 4933.82
+    },
+    {
+      "first_excluded_source_date": "2011-08-15",
+      "training_end": "2010-12-27",
+      "calibration_start": "2011-01-03",
+      "calibration_end": "2011-04-18",
+      "test_start": "2011-04-25",
+      "test_end": "2011-08-08",
+      "forecast_model": "exponential_smoothing",
+      "paired_point_metrics": [
+        {
+          "segment": "all",
+          "skus": 240,
+          "sku_weeks": 3840,
+          "observed_units": 345760,
+          "forecast_wape": 0.62290921,
+          "trailing_mean_wape": 0.64188382,
+          "wape_difference_forecast_minus_trailing_mean": -0.01897462
+        },
+        {
+          "segment": "high_volume",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 326270,
+          "forecast_wape": 0.59129829,
+          "trailing_mean_wape": 0.60946226,
+          "wape_difference_forecast_minus_trailing_mean": -0.01816397
+        },
+        {
+          "segment": "long_tail",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 11816,
+          "forecast_wape": 1.0165016,
+          "trailing_mean_wape": 1.0489802,
+          "wape_difference_forecast_minus_trailing_mean": -0.0324786
+        },
+        {
+          "segment": "intermittent",
+          "skus": 80,
+          "sku_weeks": 1280,
+          "observed_units": 7674,
+          "forecast_wape": 1.36085643,
+          "trailing_mean_wape": 1.39350404,
+          "wape_difference_forecast_minus_trailing_mean": -0.03264761
+        }
+      ],
+      "opening_on_hand_units": 46790,
+      "matched_q85_policy_costs": {
+        "forecast": {
+          "lost_unit_rate": 0.1195251,
+          "holding_cost_gbp": 51310.96,
+          "total_cost_gbp": 113301.46
+        },
+        "buffered_baseline": {
+          "lost_unit_rate": 0.11865745,
+          "holding_cost_gbp": 52654.0,
+          "total_cost_gbp": 114194.5
+        }
+      },
+      "q85_cost_difference_forecast_minus_buffered_gbp": -893.04
+    }
+  ]
+}

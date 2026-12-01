@@ -19,6 +19,7 @@ INTEGER_COLUMNS = {
     "holding_unit_weeks", "ordered_units", "ending_on_hand_units", "ending_on_order_units",
 }
 LABEL_COLUMNS = {"model", "segment", "policy", "pareto"}
+EXCLUSION_REASONS = {"insufficient_positive_history", "late_first_sale", "segment_cap", "confirmed_unavailability"}
 
 
 def compare_payloads(actual, expected, path="artifact"):
@@ -61,35 +62,57 @@ def csv_payload(path):
         return {"columns": reader.fieldnames, "rows": rows}
 
 
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def pdf_payload(path):
+    return [" ".join((page.extract_text() or "").split()) for page in PdfReader(str(path)).pages]
+
+
 def compare_release(directory, data, release):
+    handover = release / "deliverables"
     for generated, committed in (
         ("metrics.csv", "forecast-metrics.csv"), ("policy_frontier.csv", "policy-frontier.csv")
     ):
-        compare_payloads(csv_payload(directory / generated), csv_payload(release / "deliverables" / committed), committed)
+        compare_payloads(csv_payload(directory / generated), csv_payload(handover / committed), committed)
+    audit = "run-audit.json"
+    compare_payloads(read_json(directory / "run_audit.json"), read_json(handover / audit), audit)
+    report = "executive-summary.pdf"
+    compare_payloads(pdf_payload(directory / report), pdf_payload(handover / report), report)
     published = dashboard_data((release / "docs/index.html").read_text(encoding="utf-8"))
     compare_payloads(data, published, "docs/index.html")
-    print("Regenerated forecast metrics, policy frontier and embedded dashboard data match the release.")
+    print("Regenerated metrics, policy frontier, audit JSON, report text and dashboard data match the release.")
 
 
 def main(directory: Path) -> dict:
     snapshot_path = directory / "snapshot.json"
-    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    snapshot = read_json(snapshot_path)
     summary = snapshot["summary"]
-    audit = json.loads((directory / "run_audit.json").read_text(encoding="utf-8"))
+    audit = read_json(directory / "run_audit.json")
     panel = pd.read_parquet(directory / "weekly_sales.parquet")
     backtest = pd.read_parquet(directory / "backtest.parquet")
-    plan = pd.read_csv(directory / "purchase_plan.csv")
+    plan = pd.read_csv(directory / "purchase_plan.csv", dtype={"sku": "string"}, keep_default_na=False)
+    exclusions = pd.read_csv(directory / "cohort_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
     forecasts = pd.read_csv(directory / "forecasts.csv")
     metrics = pd.read_csv(directory / "metrics.csv")
     policies = pd.read_csv(directory / "policy_frontier.csv")
-    pdf = PdfReader(str(directory / "executive-summary.pdf"))
+    report_pages = pdf_payload(directory / "executive-summary.pdf")
     html = (directory / "index.html").read_text(encoding="utf-8")
 
-    assert len(pdf.pages) == 2
-    assert "Replenishment results" in pdf.pages[0].extract_text()
-    assert "Forecast reliability" in pdf.pages[1].extract_text()
+    assert len(report_pages) == 2
+    assert "Replenishment results" in report_pages[0]
+    assert "Forecast reliability" in report_pages[1]
     assert "<html lang=\"en\">" in html and "Retail replenishment" in html
-    assert audit["preparation"]["modeled_skus"] == len(plan) == summary["training_skus"]
+    preparation = audit["preparation"]
+    assert preparation["modeled_skus"] == len(plan) == summary["training_skus"]
+    assert set(exclusions.columns) == {"sku", "reason", "training_sale_weeks", "segment"}
+    assert preparation["excluded_skus"] == len(exclusions)
+    assert len(plan) + len(exclusions) == preparation["clean_merchandise_skus"] == summary["clean_skus"]
+    assert plan["sku"].is_unique and exclusions["sku"].is_unique
+    assert set(plan["sku"]).isdisjoint(exclusions["sku"])
+    assert exclusions["reason"].isin(EXCLUSION_REASONS).all()
+    assert sum(item["review_required"] for item in snapshot["skus"]) == summary["review_skus"]
     assert audit["forecast"]["selection"]["end"] < summary["test_start"]
     assert not panel[["sku", "week"]].duplicated().any()
     assert len(forecasts) == 4 * len(plan)
@@ -108,7 +131,10 @@ def main(directory: Path) -> dict:
         assert response.status_code == 200 and response.json()["order_quantity"] == sku["order_quantity"]
         updated = client.get(f"/v1/skus/{sku['sku']}", params={"on_hand": sku["target_stock"], "on_order": 1})
         assert updated.status_code == 200 and updated.json()["order_quantity"] == 0
-    print(f"Verified {len(plan)} SKU plans, {len(backtest)} backtest rows, {len(policies)} policies, 2 PDF pages and 3 API calls.")
+    print(
+        f"Verified {len(plan)} SKU plans, {len(exclusions)} cohort exclusions, {len(backtest)} backtest rows, "
+        f"{len(policies)} policies, 2 PDF pages and 3 API calls."
+    )
     return embedded
 
 

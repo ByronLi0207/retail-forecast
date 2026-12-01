@@ -67,13 +67,16 @@ def test_cohort_freeze_and_confirmed_availability(tmp_path):
     screened = prepare_data(raw, calibration_weeks=4, test_weeks=4, availability=known)
     assert set(screened.panel["sku"]) == {"22222"}
     assert screened.audit["quarantined_skus"] == 1
+    assert screened.exclusions.set_index("sku")["reason"].to_dict() == {
+        "11111": "confirmed_unavailability", "33333": "insufficient_positive_history",
+    }
 
 
 def test_inventory_is_integer_unique_and_normalized(tmp_path):
     path = tmp_path / "stock.csv"
-    path.write_text("sku,on_hand,on_order\n12345b,0,24\n")
-    assert read_inventory(path).iloc[0].to_dict() == {"sku": "12345B", "on_hand": 0, "on_order": 24}
-    path.write_text("sku,on_hand,on_order\n12345,0,2.3\n")
+    path.write_text("sku,as_of,on_hand\n12345b,2020-01-06,24\n")
+    assert read_inventory(path).iloc[0].to_dict() == {"sku": "12345B", "as_of": pd.Timestamp("2020-01-06"), "on_hand": 24}
+    path.write_text("sku,as_of,on_hand\n12345,2020-01-06,2.3\n")
     with pytest.raises(ValueError, match="whole units"):
         read_inventory(path)
 
@@ -88,8 +91,8 @@ def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):
 @pytest.mark.parametrize(
     "reader,contents",
     [
-        (read_inventory, "sku,on_hand,on_order\nEXTRA,21212,1,2\n"),
-        (read_inventory, "sku,on_hand,on_order\n21212,1\n"),
+        (read_inventory, "sku,as_of,on_hand\nEXTRA,21212,2020-01-06,2\n"),
+        (read_inventory, "sku,as_of,on_hand\n21212,1\n"),
         (read_availability, "sku,week\nEXTRA,21212,2011-10-03\n"),
     ],
 )

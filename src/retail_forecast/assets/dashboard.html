@@ -56,7 +56,10 @@
             <p class="sku-id" id="product-id"></p>
             <h3 id="product-name"></h3>
           </div>
-          <span class="segment" id="product-segment"></span>
+          <div class="product-context">
+            <span class="segment" id="product-segment"></span>
+            <p class="product-activity" id="product-activity" hidden></p>
+          </div>
         </div>
         <div class="planning-grid">
           <article class="panel forecast-panel" aria-labelledby="demand-heading">
@@ -85,6 +88,10 @@
           </article>
           <article class="panel order-panel" aria-labelledby="order-heading">
             <h4 id="order-heading">Suggested purchase order</h4>
+            <div class="order-review" id="order-review" role="status" hidden>
+              <strong>Manual review required</strong>
+              <p id="review-reason"></p>
+            </div>
             <p class="order-quantity" aria-live="polite" aria-atomic="true"><strong id="order-quantity"></strong> <span id="order-units">units</span></p>
             <dl class="order-targets">
               <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
@@ -102,9 +109,10 @@
                 </div>
                 <div>
                   <label for="on-order">Inbound (units)</label>
-                  <input id="on-order" type="text" inputmode="numeric" pattern="[0-9]{1,9}" required autocomplete="off" aria-describedby="inventory-error">
+                  <input id="on-order" type="text" inputmode="numeric" pattern="[0-9]{1,9}" required autocomplete="off" aria-describedby="inbound-rule inventory-error">
                 </div>
               </div>
+              <p id="inbound-rule" class="inbound-rule"></p>
               <p id="inventory-error" class="inventory-error" role="status"></p>
             </div>
             <p id="inventory-source" class="order-note"></p>
@@ -120,6 +128,7 @@
         </div>
         <p class="assumptions" id="policy-assumptions"></p>
       </div>
+      <dl class="policy-decisions" id="policy-decisions" aria-label="Policy decision comparison"></dl>
       <div class="panel policy-panel">
         <div class="card-heading">
           <div>
@@ -157,7 +166,7 @@
         <div class="table-scroll">
           <table>
             <caption class="visually-hidden">Rolling backtest metrics for the selected demand segment</caption>
-            <thead><tr><th scope="col">Model</th><th scope="col">SKU-weeks</th><th scope="col">WAPE</th><th scope="col">MASE</th><th scope="col">Coverage</th><th scope="col">Mean interval width</th></tr></thead>
+            <thead><tr><th scope="col">Model</th><th scope="col">SKU-weeks</th><th scope="col">WAPE</th><th scope="col">MASE</th><th scope="col">Coverage</th><th scope="col">Upper misses</th><th scope="col">Valid bounds</th><th scope="col">Mean interval width</th></tr></thead>
             <tbody id="evaluation-table"></tbody>
           </table>
         </div>

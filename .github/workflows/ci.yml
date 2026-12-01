@@ -43,4 +43,28 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/dashboard-browsers"
           npm install --prefix "$browser_deps" --save-exact --ignore-scripts --no-audit --no-fund playwright@1.57.0
           "$browser_deps/node_modules/.bin/playwright" install --with-deps chromium
-          NODE_PATH="$browser_deps/node_modules" node scripts/check_dashboard.cjs docs/index.html
+          NODE_PATH="$browser_deps/node_modules" node scripts/check_dashboard.cjs build/index.html docs/index.html
+      - name: Verify Docker pilot with writable bind mounts
+        if: matrix.python == '3.12'
+        run: |
+          pilot_root="$(mktemp -d "$RUNNER_TEMP/retail-pilot.XXXXXX")"
+          mkdir "$pilot_root/input" "$pilot_root/output"
+          cp examples/{weekly_sales,inventory,inbound}.csv "$pilot_root/input/"
+          host_user="$(id -u):$(id -g)"
+          docker build --tag retail-forecast:smoke .
+          docker run --rm --network none --user "$host_user" \
+            --mount "type=bind,source=$pilot_root/input,target=/input,readonly" \
+            --mount "type=bind,source=$pilot_root/output,target=/app/build" \
+            retail-forecast:smoke run --weekly-sales /input/weekly_sales.csv \
+            --inventory /input/inventory.csv --inbound /input/inbound.csv \
+            --planning-method buffered-mean
+          uv run --locked python scripts/check_outputs.py "$pilot_root/output"
+          container_id="$(docker run --detach --user "$host_user" --publish 127.0.0.1::8000 \
+            --mount "type=bind,source=$pilot_root/output,target=/app/build,readonly" \
+            retail-forecast:smoke serve --host 0.0.0.0)"
+          trap 'docker rm -f "$container_id" >/dev/null' EXIT
+          address="$(docker port "$container_id" 8000/tcp)"
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 \
+            "http://$address/healthz"
+          curl --fail --silent --show-error "http://$address/v1/skus/PANTRY-LG" | uv run --locked python -c \
+            'import json, sys; sku = json.load(sys.stdin); assert sku["planning_policy"] == "buffered_baseline"; assert (sku["on_hand"], sku["on_order"], sku["inbound_after_protection"]) == (12, 5, 90)'

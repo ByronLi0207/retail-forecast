@@ -14,6 +14,7 @@ from .forecast import DEFAULT_POLICY_QUANTILES, TRAILING_MEAN_MODEL, TRAILING_ME
 
 SERVICE_QUANTILES = DEFAULT_POLICY_QUANTILES
 BASELINE_LOOKBACK = TRAILING_MEAN_WEEKS
+PLANNING_POLICIES = ("forecast", "buffered_baseline")
 
 
 @dataclass
@@ -192,6 +193,7 @@ def run_inventory(
     holding_cost: float = 0.08,
     shortage_cost: float = 1.50,
     inventory: pd.DataFrame | None = None,
+    planning_policy: str = "forecast",
 ) -> InventoryResult:
     """Replay all policies over the same weeks and recommend current buy quantities.
 
@@ -199,11 +201,14 @@ def run_inventory(
     window (supplier lead time plus one week between reviews). The unbuffered
     baseline uses the trailing mean times that window length. Orders arrive
     before demand in the due week. Unfilled units count as lost sales.
+    The planning policy controls current recommendations and leaves the replay unchanged.
     """
     if isinstance(lead_weeks, bool) or not isinstance(lead_weeks, Integral) or lead_weeks < 1:
         raise ValueError("lead_weeks must be a positive whole number")
     if service_quantile not in SERVICE_QUANTILES:
         raise ValueError(f"service_quantile must be one of {SERVICE_QUANTILES}")
+    if planning_policy not in PLANNING_POLICIES:
+        raise ValueError(f"planning_policy must be one of {PLANNING_POLICIES}")
     if any(not math.isfinite(cost) or cost < 0 for cost in (holding_cost, shortage_cost)):
         raise ValueError("Holding and shortage cost rates must be finite and nonnegative")
     protection_weeks = int(lead_weeks) + 1
@@ -213,9 +218,10 @@ def run_inventory(
 
     replay = forecast.backtest.loc[forecast.backtest["model"].eq(forecast.model)]
     buffered = forecast.backtest.loc[forecast.backtest["model"].eq(TRAILING_MEAN_MODEL)]
-    current = forecast.current.loc[forecast.current["model"].eq(forecast.model)]
+    planning_model = forecast.model if planning_policy == "forecast" else TRAILING_MEAN_MODEL
+    current = forecast.current.loc[forecast.current["model"].eq(planning_model)]
     if replay.empty or current["week"].nunique() != 1:
-        raise ValueError("The selected forecast model needs historical rows and one current origin")
+        raise ValueError("The selected forecast needs historical rows and the planning model needs one current origin")
     target_columns = {_target_column(quantile) for quantile in SERVICE_QUANTILES}
     if not target_columns.issubset(replay.columns) or not target_columns.issubset(current.columns):
         raise ValueError("Forecasts must include protection targets for all inventory policy quantiles")
@@ -272,6 +278,8 @@ def run_inventory(
         "protection_weeks": protection_weeks,
         "baseline_lookback_weeks": BASELINE_LOOKBACK,
         "service_quantile": float(service_quantile),
+        "planning_policy": planning_policy,
+        "planning_model": planning_model,
         "holding_cost_per_unit_week": float(holding_cost),
         "shortage_cost_per_unit": float(shortage_cost),
         "currency": "GBP",

@@ -19,6 +19,7 @@ class PreparedData:
     panel: pd.DataFrame
     catalog: pd.DataFrame
     audit: dict
+    exclusions: pd.DataFrame
 
 
 def read_workbook(path: Path) -> pd.DataFrame:
@@ -114,7 +115,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
 def _monday_dates(values: pd.Series) -> pd.Series:
     dates = pd.to_datetime(values, format="%Y-%m-%d", errors="coerce")
     if not values.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").all() or dates.isna().any() or dates.dt.dayofweek.ne(0).any():
-        raise ValueError("Week values must be Mondays in YYYY-MM-DD format.")
+        raise ValueError(f"{values.name} values must be Mondays in YYYY-MM-DD format.")
     return dates
 
 
@@ -131,10 +132,18 @@ def read_availability(path: Path) -> pd.DataFrame:
 
 
 def read_inventory(path: Path) -> pd.DataFrame:
-    frame = read_csv_fields(path, ("sku", "on_hand", "on_order"), "Inventory")
+    frame = read_csv_fields(path, ("sku", "as_of", "on_hand"), "Inventory")
     if frame["sku"].duplicated().any():
         raise ValueError("Inventory CSV needs unique SKUs.")
-    return frame.assign(on_hand=_unit_counts(frame["on_hand"]), on_order=_unit_counts(frame["on_order"]))
+    return frame.assign(as_of=_monday_dates(frame["as_of"]), on_hand=_unit_counts(frame["on_hand"]))
+
+
+def read_inbound(path: Path) -> pd.DataFrame:
+    frame = read_csv_fields(path, ("sku", "due_week", "units"), "Inbound")
+    frame = frame.assign(due_week=_monday_dates(frame["due_week"]), units=_unit_counts(frame["units"]))
+    if frame.duplicated(["sku", "due_week"]).any():
+        raise ValueError("Inbound CSV needs one row per SKU and due week. Sum receipts due in the same week.")
+    return frame
 
 
 def read_weekly_sales(path: Path) -> pd.DataFrame:
@@ -153,11 +162,11 @@ def read_weekly_sales(path: Path) -> pd.DataFrame:
     return sales
 
 
-def _pick_cohort(initial: pd.DataFrame, weeks: pd.DatetimeIndex, limit: int) -> pd.DataFrame:
-    rank = initial.groupby("sku", sort=True, observed=True).agg(
+def _pick_cohort(initial: pd.DataFrame, weeks: pd.DatetimeIndex, limit: int) -> tuple:
+    history = initial.groupby("sku", sort=True, observed=True).agg(
         units_in_selection=("units", "sum"), sale_weeks=("week", "size"), first_sale=("week", "min")
     )
-    rank = rank.loc[(rank["sale_weeks"] >= 6) & (rank["first_sale"] <= weeks[7])].reset_index()
+    rank = history.loc[(history["sale_weeks"] >= 6) & (history["first_sale"] <= weeks[7])].reset_index()
     rank = rank.sort_values(["units_in_selection", "sku"], ascending=[False, True]).reset_index(drop=True)
     intermittent = rank["sale_weeks"] * 2 <= len(weeks)
     regular = rank.loc[~intermittent]
@@ -173,7 +182,7 @@ def _pick_cohort(initial: pd.DataFrame, weeks: pd.DatetimeIndex, limit: int) -> 
         else:
             sample_indices = np.linspace(0, len(candidates) - 1, limit, dtype=int)
             chosen.append(candidates.iloc[sample_indices])
-    return pd.concat(chosen).sort_index()
+    return pd.concat(chosen).sort_index(), history, rank.set_index("sku")["segment"]
 
 
 def prepare_data(
@@ -220,14 +229,14 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
     if cutoff < 16:
         raise ValueError("The panel needs at least 16 full weeks before calibration and test.")
     initial = weekly.loc[(weekly["week"] < starts[cutoff]) & weekly["units"].gt(0)]
-    cohort = _pick_cohort(initial, starts[:cutoff], skus_per_segment)
+    cohort, training_history, segments = _pick_cohort(initial, starts[:cutoff], skus_per_segment)
     availability_rows = 0
-    quarantined = 0
+    quarantined = set()
     if availability is not None:
         relevant = availability.loc[availability["week"].isin(starts)]
         availability_rows = len(relevant)
         excluded = cohort["sku"].isin(relevant["sku"])
-        quarantined = int(excluded.sum())
+        quarantined = set(cohort.loc[excluded, "sku"])
         cohort = cohort.loc[~excluded]
     if cohort.empty:
         raise ValueError("No SKUs have enough history after availability screening.")
@@ -237,6 +246,15 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
             _training_descriptions(sale_lines, starts[cutoff], cohort["sku"])
         ).fillna("")
     ).reset_index(drop=True)
+
+    exclusions = pd.DataFrame({"sku": sorted(set(weekly["sku"]) - set(cohort["sku"]))})
+    exclusions["training_sale_weeks"] = exclusions["sku"].map(training_history["sale_weeks"]).fillna(0).astype(int)
+    exclusions["segment"] = exclusions["sku"].map(segments)
+    exclusions["reason"] = "segment_cap"
+    exclusions.loc[exclusions["segment"].isna(), "reason"] = "late_first_sale"
+    exclusions.loc[exclusions["training_sale_weeks"].lt(6), "reason"] = "insufficient_positive_history"
+    exclusions.loc[exclusions["sku"].isin(quarantined), "reason"] = "confirmed_unavailability"
+    exclusions = exclusions[["sku", "reason", "training_sale_weeks", "segment"]]
 
     index = pd.MultiIndex.from_product([catalog["sku"], starts], names=["sku", "week"])
     panel = weekly.set_index(["sku", "week"])[["units"]].reindex(index, fill_value=0).reset_index()
@@ -252,12 +270,17 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
         clean_merchandise_skus=int(weekly["sku"].nunique()),
         modeled_skus=len(catalog),
         verified_unavailable_rows=availability_rows,
-        quarantined_skus=quarantined,
+        quarantined_skus=len(quarantined),
+        excluded_skus=len(exclusions),
+        exclusions_by_reason={
+            reason: int(count) for reason, count in exclusions["reason"].value_counts().sort_index().items()
+        },
+        skus_per_segment_cap=skus_per_segment,
         zero_sales_sku_weeks=int(zero.sum()),
         weeks_in_zero_run_at_least_four=int(panel["zero_sales_run_weeks"].ge(4).sum()),
         segment_counts={key: int(catalog["segment"].eq(key).sum()) for key in SEGMENTS},
     )
-    return PreparedData(panel, catalog, audit)
+    return PreparedData(panel, catalog, audit, exclusions)
 
 
 def _training_descriptions(sale_lines, cutoff, skus):

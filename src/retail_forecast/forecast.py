@@ -358,6 +358,7 @@ def run_forecast(
         protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
     )
     total_demand = known.sum()
+    benchmark_error = np.abs(known - recent_mean[start:first_test]).sum()
     selection = {
         "criterion": "calibration_wape" if total_demand else "calibration_mae",
         "start": dates[start].date().isoformat(),
@@ -369,6 +370,11 @@ def run_forecast(
         },
         "candidate_mae": {
             name: float(error / known.size) for name, error in zip(CANDIDATE_MODELS, totals)
+        },
+        "benchmark": {
+            "model": TRAILING_MEAN_MODEL,
+            "wape": float(benchmark_error / total_demand) if total_demand else None,
+            "mae": float(benchmark_error / known.size),
         },
     }
     diagnostics = {
