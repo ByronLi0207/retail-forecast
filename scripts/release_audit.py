@@ -33,7 +33,7 @@ CREDENTIAL = re.compile(
     r"\s*[:=]\s*['\"][A-Za-z0-9_./+=-]{24,}['\"])"
 )
 CJK_TERMS = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO", "IDEOGRAPH")
-PUBLIC_EMAILS = {"noreply" + "@example.com"}
+PUBLIC_EMAILS = {"noreply" + "@example.com", ("236154802+ByronLi0207" + "@" + "users.noreply.github.com").casefold()}
 CATEGORIES = ("CJK characters", "local paths", "email addresses", "private terms", "credential patterns", "unreadable records")
 DASHBOARD_DATA = re.compile(
     r"(<script\b[^>]*\s+id\s*=\s*(?:\"run-data\"|'run-data')[^>]*>)(.*?)(</script\s*>)",
