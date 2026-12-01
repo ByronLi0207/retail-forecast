@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and attribute the source dataset."
+title: "Retail Forecast"
+type: software
+authors:
+  - name: "{{AUTHOR}}"
+version: "0.1.0"
+license: MIT
+references:
+  - type: data
+    title: "Online Retail II"
+    authors:
+      - family-names: Chen
+        given-names: Daqing
+    year: 2012
+    doi: 10.24432/C5CG6D
+    publisher:
+      name: UCI Machine Learning Repository
