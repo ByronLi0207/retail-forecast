@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 
 import numpy as np
@@ -22,6 +22,13 @@ class InventoryResult:
     policies: pd.DataFrame
     recommendations: pd.DataFrame
     settings: dict[str, object]
+    weekly: dict[tuple[str, float | None], list[dict]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _OpeningReceipts:
+    arrivals: np.ndarray
+    outstanding: np.ndarray
 
 
 def order_quantity(target_stock: int, on_hand: int, on_order: int) -> int:
@@ -55,25 +62,38 @@ def _replay(
     lead_weeks: int,
     holding_cost: float,
     shortage_cost: float,
+    fixed: _OpeningReceipts | None = None,
+    weekly: list[dict] | None = None,
 ) -> dict[str, int | float | None]:
     on_hand = opening.copy()
     on_order = np.zeros_like(opening)
     inbound = np.zeros((demand.shape[0] + lead_weeks, demand.shape[1]), dtype=np.int64)
     units = int(demand.sum())
     lost_units = stockout_weeks = unit_weeks = ordered_units = 0
+    remaining = fixed.outstanding.copy() if fixed is not None else None
 
     for week, (actual, target) in enumerate(zip(demand, targets)):
         on_hand += inbound[week]
         on_order -= inbound[week]
-        order = np.maximum(target - on_hand - on_order, 0)
+        position = on_hand + on_order
+        if remaining is not None:
+            arrived = fixed.arrivals[week]
+            on_hand += arrived
+            remaining -= arrived
+            eligible = fixed.arrivals[week + 1:week + lead_weeks + 1].sum(axis=0)
+            position += arrived + eligible
+        order = np.maximum(target - position, 0)
         inbound[week + lead_weeks] = order
         on_order += order
         lost = np.maximum(actual - on_hand, 0)
         on_hand = np.maximum(on_hand - actual, 0)
-        lost_units += int(lost.sum())
+        week_lost, week_held = int(lost.sum()), int(on_hand.sum())
+        lost_units += week_lost
         stockout_weeks += int(np.count_nonzero(lost))
-        unit_weeks += int(on_hand.sum())
+        unit_weeks += week_held
         ordered_units += int(order.sum())
+        if weekly is not None:
+            weekly.append({"unmet_units": week_lost, "total_cost": week_lost * shortage_cost + week_held * holding_cost})
 
     holding = unit_weeks * holding_cost
     shortage = lost_units * shortage_cost
@@ -90,19 +110,41 @@ def _replay(
         "total_cost": holding + shortage,
         "ordered_units": ordered_units,
         "ending_on_hand_units": int(on_hand.sum()),
-        "ending_on_order_units": int(on_order.sum()),
+        "ending_on_order_units": int(on_order.sum()) + (int(remaining.sum()) if remaining is not None else 0),
     }
 
 
-def _replay_targets(demand, targets, opening, lead_weeks, holding_cost, shortage_cost):
+def _replay_targets(demand, targets, opening, lead_weeks, holding_cost, shortage_cost, *, fixed=None, weekly=None):
     return {
-        policy: _replay(demand, levels, opening, lead_weeks, holding_cost, shortage_cost)
+        policy: _replay(
+            demand, levels, opening, lead_weeks, holding_cost, shortage_cost, fixed,
+            weekly.setdefault(policy, []) if weekly is not None else None,
+        )
         for policy, levels in targets.items()
     }
 
 
+def _dated_receipts(receipts, weeks, skus, lead_weeks):
+    if receipts.empty:
+        return None
+    due = pd.to_datetime(receipts["due_week"])
+    if due.isna().any() or due.dt.normalize().ne(due).any() or due.dt.dayofweek.ne(0).any() or due.le(weeks[0]).any():
+        raise ValueError("Opening receipts need Monday due dates after the opening stock review")
+    if receipts["sku"].isna().any() or not set(receipts["sku"]).issubset(skus):
+        raise ValueError("Opening receipts must belong to replay SKUs")
+    units = _unit_array(receipts["units"], "Opening receipts")
+    schedule = receipts.assign(due_week=due, units=units)
+    if schedule.duplicated(["sku", "due_week"]).any():
+        raise ValueError("Opening receipts must be unique for each SKU and due week")
+    outstanding = schedule.groupby("sku")["units"].sum().reindex(skus, fill_value=0).to_numpy(dtype=np.int64)
+    calendar = pd.date_range(weeks[0], periods=len(weeks) + lead_weeks, freq="W-MON")
+    arrivals = schedule.pivot(index="due_week", columns="sku", values="units")
+    arrivals = arrivals.reindex(index=calendar, columns=skus).fillna(0).to_numpy(dtype=np.int64)
+    return _OpeningReceipts(arrivals, outstanding)
+
+
 def _cost_sensitivity(
-    demand, targets, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary,
+    demand, targets, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary, fixed,
 ):
     scenarios = (
         ("low_shortage_cost", 0.5, 0, 100),
@@ -122,7 +164,7 @@ def _cost_sensitivity(
                 for units in opening
             ], dtype=np.int64)
             replays = _replay_targets(
-                demand, targets, scenario_opening, lead_weeks, holding_cost, shortage_cost,
+                demand, targets, scenario_opening, lead_weeks, holding_cost, shortage_cost, fixed=fixed,
             )
         shortage_rate = float(shortage_cost * shortage_multiplier)
         costs = {
@@ -194,6 +236,9 @@ def run_inventory(
     shortage_cost: float = 1.50,
     inventory: pd.DataFrame | None = None,
     planning_policy: str = "forecast",
+    opening_inventory: pd.DataFrame | None = None,
+    opening_receipts: pd.DataFrame | None = None,
+    capture_weekly: bool = False,
 ) -> InventoryResult:
     """Replay all policies over the same weeks and recommend current buy quantities.
 
@@ -202,6 +247,9 @@ def run_inventory(
     baseline uses the trailing mean times that window length. Orders arrive
     before demand in the due week. Unfilled units count as lost sales.
     The planning policy controls current recommendations and leaves the replay unchanged.
+    Opening inventory overrides the replay's assumed on-hand stock for every SKU.
+    Frozen receipts arrive on their scheduled Mondays. Only receipts inside each
+    review's protection window reduce new orders before they arrive.
     """
     if isinstance(lead_weeks, bool) or not isinstance(lead_weeks, Integral) or lead_weeks < 1:
         raise ValueError("lead_weeks must be a positive whole number")
@@ -250,6 +298,16 @@ def run_inventory(
         baseline_weekly_mean * protection_weeks, "Baseline four-week sales history", round_up=True
     )
     opening = baseline_targets[0]
+    fixed = None
+    if opening_receipts is not None and opening_inventory is None:
+        raise ValueError("Opening receipts require a dated opening inventory snapshot")
+    if opening_inventory is not None:
+        provided = opening_inventory.set_index("sku", verify_integrity=True)["on_hand"]
+        if set(provided.index) != set(observed.columns):
+            raise ValueError("Opening inventory must cover exactly the replay SKU set")
+        opening = _unit_array(provided.reindex(observed.columns), "Opening inventory")
+        if opening_receipts is not None:
+            fixed = _dated_receipts(opening_receipts, weeks, observed.columns, lead_weeks)
     targets_by_policy = {("baseline", None): baseline_targets}
     for policy, history in (("forecast", replay), ("buffered_baseline", buffered)):
         for quantile in SERVICE_QUANTILES:
@@ -258,7 +316,10 @@ def run_inventory(
                 targets.reindex_like(observed), f"{policy} protection targets at {quantile:.0%}", round_up=True
             )
 
-    primary = _replay_targets(demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost)
+    weekly = {} if capture_weekly else None
+    primary = _replay_targets(
+        demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, fixed=fixed, weekly=weekly,
+    )
     rows = [
         {"policy": policy, "quantile": quantile, **metrics}
         for (policy, quantile), metrics in primary.items()
@@ -287,9 +348,9 @@ def run_inventory(
         "end_week": weeks[-1].date().isoformat(),
         "current_week": current_week.date().isoformat(),
         "opening_on_hand_units": int(opening.sum()),
-        "opening_on_order_units": 0,
+        "opening_on_order_units": int(fixed.outstanding.sum()) if fixed is not None else 0,
         "cost_sensitivity": _cost_sensitivity(
-            demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary,
+            demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary, fixed,
         ),
     }
-    return InventoryResult(policies, recommendations, settings)
+    return InventoryResult(policies, recommendations, settings, weekly or {})

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Review round 6
+
+- Held live approvals on positive receipts for unknown SKU codes and exported their units for reconciliation.
+- Kept dated receipts in purchase plans, surfaced shortages before arrivals, and recorded dated buyer activity decisions.
+- Identified live generations and added a checked CSV export that replaces an existing file only after validation.
+- Froze dated opening balances, receipt arrivals and an independent incumbent in prospective comparisons, with paired weekly differences and runnable fixtures.
+- Labeled offline order readiness advisory and clarified pilot selection and test-window requirements.
+
 ### Review round 5
 
 - Attested receipt completeness at the review date, required recent SKU availability and explicit buyer policy settings for live approval, and rejected replay windows shorter than the protection horizon.

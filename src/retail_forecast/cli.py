@@ -32,8 +32,11 @@ def main(argv=None):
     run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
     run.add_argument("--live-availability", type=Path, help="Weekly live availability evidence CSV (sku,week,status).")
-    export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV to standard output.")
+    run.add_argument("--activity-dispositions", type=Path,
+                     help="Dated buying decisions for live activity holds (sku,as_of,decision,reason).")
+    export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV.")
     export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
+    export.add_argument("--output", type=Path, help="Atomically replace this CSV on success. Defaults to standard output.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
     serve.add_argument("--host", default="127.0.0.1")
@@ -50,7 +53,7 @@ def main(argv=None):
         from .api import write_approval_export
 
         try:
-            write_approval_export(arguments.snapshot, sys.stdout)
+            write_approval_export(arguments.snapshot, sys.stdout, output=arguments.output)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Approval export failed: {exc}\n")
         return
@@ -86,6 +89,7 @@ def main(argv=None):
             no_open_receipts=arguments.no_open_receipts,
             receipts_complete_as_of=arguments.receipts_complete_as_of,
             live_availability_path=arguments.live_availability,
+            activity_dispositions_path=arguments.activity_dispositions,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")

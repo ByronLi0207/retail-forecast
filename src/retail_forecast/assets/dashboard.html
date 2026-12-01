@@ -90,7 +90,7 @@
           <article class="panel order-panel" aria-labelledby="order-heading">
             <h4 id="order-heading">Suggested purchase order</h4>
             <div class="order-review" id="order-review" role="status" hidden>
-              <strong>Manual review required</strong>
+              <strong id="review-heading">Manual review required</strong>
               <p id="review-reason"></p>
             </div>
             <p class="order-quantity" aria-live="polite" aria-atomic="true">
@@ -98,12 +98,17 @@
               <span class="approval-status" id="order-status"></span>
             </p>
             <p class="hold-reasons" id="hold-reasons" role="status" hidden></p>
+            <p id="pre-arrival-shortage" class="hold-reasons" role="status" hidden></p>
             <dl class="order-targets">
               <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
-              <div><dt>For approval</dt><dd id="order-ready-quantity"></dd></div>
+              <div><dt>Snapshot eligible</dt><dd id="order-ready-quantity"></dd></div>
               <div id="scenario-quantity-group" hidden><dt>Scenario only</dt><dd id="scenario-quantity"></dd></div>
             </dl>
+            <p id="approval-export-note" class="order-note" hidden>
+              Use <code>retail-forecast export-approval</code> with the latest live snapshot before buyer approval.
+              <span id="approval-run-id" hidden>Saved run <code id="approval-run-value"></code>.</span>
+            </p>
             <div class="inventory-controls" role="group" aria-labelledby="inventory-heading">
               <div class="inventory-heading">
                 <p id="inventory-heading">Inventory what-if</p>
@@ -124,6 +129,8 @@
             </div>
             <p id="inventory-input-source" class="order-note" hidden></p>
             <p id="inventory-source" class="order-note"></p>
+            <p id="qualifying-receipts" class="order-note" hidden></p>
+            <p id="later-receipts" class="order-note" hidden></p>
           </article>
         </div>
       </div>

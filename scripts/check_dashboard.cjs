@@ -8,7 +8,7 @@ const statusLabels = {
   hold: "On hold",
   no_order: "No order needed",
   scenario_ready: "Historical scenario",
-  ready_for_approval: "Ready for approval",
+  ready_for_approval: "Ready for review (advisory)",
 };
 
 function displayQuantity(quantity) {
@@ -25,10 +25,18 @@ async function checkLiveRollover(browser, file) {
     snapshot.summary.forecast_week = "2026-11-30";
     snapshot.summary.approval_starts_at = "2026-11-30T05:00:00Z";
     snapshot.summary.approval_expires_at = "2026-12-07T05:00:00Z";
+    snapshot.summary.run_id = "0123456789abcdef0123456789abcdef";
     snapshot.summary.service_quantile = 0.90;
     snapshot.summary.planning_policy = "buffered_baseline";
     Object.assign(snapshot.skus[0], { order_status: "ready_for_approval", order_quantity: 123, order_ready_quantity: 123,
       scenario_quantity: null, hold_reasons: [] });
+    Object.assign(snapshot.skus[1], { order_status: "no_order", order_quantity: 0, order_ready_quantity: null,
+      scenario_quantity: null, hold_reasons: [],
+      review_required: true, activity_disposition: { as_of: "2026-11-30", decision: "confirm_active",
+        reason: "Buyer verified the <b>relisted</b> item." },
+      qualifying_receipts: [{ due_week: "2026-12-07", units: 30 }, { due_week: "2026-12-14", units: 20 }],
+      later_receipts: [{ due_week: "2026-12-21", units: 40 }],
+      pre_arrival_shortage_weeks: ["2026-11-30", "2026-12-07"] });
     const testUrl = "https://dashboard.test/";
     await page.route(testUrl, route => route.fulfill({
       contentType: "text/html; charset=UTF-8",
@@ -42,7 +50,31 @@ async function checkLiveRollover(browser, file) {
     const quantity = page.locator("#order-ready-quantity");
     const reasons = page.locator("#hold-reasons");
     assert.equal(await status.getAttribute("data-status"), "ready_for_approval");
+    assert.equal(await status.textContent(), statusLabels.ready_for_approval);
     assert.equal(await quantity.textContent(), "123");
+    const exportNote = page.locator("#approval-export-note");
+    assert.match(await exportNote.textContent(), /retail-forecast export-approval.*latest live snapshot/i);
+    assert.match(await exportNote.textContent(), new RegExp(snapshot.summary.run_id));
+
+    const sku = page.getByRole("combobox", { name: "Select product" });
+    await sku.selectOption(snapshot.skus[1].sku);
+    assert.equal(await status.getAttribute("data-status"), "no_order");
+    assert.equal(await page.locator("#order-quantity").textContent(), "0");
+    assert.equal(await page.locator("#order-review strong").textContent(), "Activity confirmed");
+    assert.match(await page.locator("#review-reason").textContent(), /30 Nov 2026.*Buyer verified the <b>relisted<\/b> item/);
+    assert.equal(await page.locator("#review-reason b").count(), 0);
+    assert.match(await page.locator("#qualifying-receipts").textContent(), /7 Dec 2026 \(30 units\).*14 Dec 2026 \(20 units\)/);
+    assert.match(await page.locator("#later-receipts").textContent(), /21 Dec 2026 \(40 units\)/);
+    const risk = page.locator("#pre-arrival-shortage");
+    assert.match(await risk.textContent(), /projected shortage.*30 Nov 2026.*7 Dec 2026/i);
+    await page.getByRole("textbox", { name: "On hand (units)" }).fill("0");
+    assert.equal(await page.locator("#qualifying-receipts").isVisible(), false);
+    assert.equal(await page.locator("#later-receipts").isVisible(), false);
+    assert.equal(await risk.isVisible(), false);
+    await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
+    assert.equal(await risk.isVisible(), true);
+    await sku.selectOption(snapshot.skus[0].sku);
+
     await page.clock.fastForward(60_000);
     assert.equal(await status.getAttribute("data-status"), "hold", "Open tab expires without a UI event");
     assert.equal(await quantity.textContent(), displayQuantity(null));
@@ -60,6 +92,8 @@ async function checkLiveRollover(browser, file) {
       ["approval_expires_at", undefined],
       ["approval_expires_at", "2027-02-30T05:00:00Z"],
       ["approval_expires_at", "2027-01-04T05:00:00"],
+      ["run_id", undefined],
+      ["run_id", "unknown"],
     ]) {
       const saved = snapshot.summary[field];
       snapshot.summary[field] = invalid;
@@ -69,7 +103,17 @@ async function checkLiveRollover(browser, file) {
       assert.match(await reasons.textContent(), /unverified snapshot/i);
       snapshot.summary[field] = saved;
     }
-    console.log(`${file}: verified live expiry in an open tab, invalid expiry holds, and matched Q90 policy views.`);
+    Object.assign(snapshot.skus[1], {
+      order_status: "hold",
+      hold_reasons: ["unreconciled_receipts", "activity_review"],
+      activity_disposition: { as_of: "2026-11-30", decision: "keep_on_hold", reason: "Listing remains paused." }
+    });
+    await render();
+    await sku.selectOption(snapshot.skus[1].sku);
+    assert.equal(await page.locator("#order-review strong").textContent(), "Activity hold retained");
+    assert.match(await page.locator("#review-reason").textContent(), /Listing remains paused/);
+    assert.match(await reasons.textContent(), /Unknown receipt SKU needs reconciliation/);
+    console.log(`${file}: verified advisory readiness, saved arrival risk, live expiry, and matched Q90 policy views.`);
   } finally {
     await page.close();
   }

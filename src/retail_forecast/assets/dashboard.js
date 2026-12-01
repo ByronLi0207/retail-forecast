@@ -12,6 +12,7 @@ const number = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 1});
 const integer = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 0});
 const decimal = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 2});
 const percent = new Intl.NumberFormat("en-GB", {style: "percent", maximumFractionDigits: 1});
+const list = new Intl.ListFormat("en-GB");
 const monthDay = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", timeZone: "UTC"});
 const fullDate = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
 const utcDateTime = new Intl.DateTimeFormat("en-GB", {
@@ -44,6 +45,7 @@ const holdNames = {
   activity_review: "Activity review required",
   thin_calibration: "Thin calibration history",
   unverified_receipts: "Unverified receipts",
+  unreconciled_receipts: "Unknown receipt SKU needs reconciliation",
   unverified_availability: "Recent availability unverified",
   stale_snapshot: "Stale snapshot",
   what_if: "What-if inventory",
@@ -53,7 +55,7 @@ const orderLabels = {
   hold: ["On hold", "Indicative order quantity"],
   no_order: ["No order needed", "Snapshot order quantity"],
   scenario_ready: ["Historical scenario", "Scenario order quantity"],
-  ready_for_approval: ["Ready for approval", "Suggested purchase order"]
+  ready_for_approval: ["Ready for review (advisory)", "Advisory order quantity"]
 };
 
 function format(value, formatter = number) {
@@ -76,6 +78,7 @@ function utcInstant(value) {
 const approvalStart = utcInstant(summary.approval_starts_at);
 const approvalExpiry = utcInstant(summary.approval_expires_at);
 const validApprovalWindow = approvalStart < approvalExpiry;
+const validLiveRunId = typeof summary.run_id === "string" && /^[0-9a-f]{32}$/.test(summary.run_id);
 let approvalTimer;
 
 function name(value, names) {
@@ -252,7 +255,7 @@ let inventoryIsTrial = false;
 
 function approvalHold(now) {
   if (runMode !== "live") return null;
-  if (!validApprovalWindow) return "unverified_snapshot";
+  if (!validApprovalWindow || !validLiveRunId) return "unverified_snapshot";
   return now < approvalStart || now >= approvalExpiry ? "stale_snapshot" : null;
 }
 
@@ -260,7 +263,7 @@ function refreshApproval() {
   window.clearTimeout(approvalTimer);
   updateOrder();
   const now = Date.now();
-  if (validApprovalWindow && now < approvalExpiry) {
+  if (validApprovalWindow && validLiveRunId && now < approvalExpiry) {
     const nextBoundary = now < approvalStart ? approvalStart : approvalExpiry;
     approvalTimer = window.setTimeout(refreshApproval, Math.min(nextBoundary - now, 2_147_483_647));
   }
@@ -273,6 +276,28 @@ function snapshotOrderStatus(product, order) {
   if (status === "scenario_ready" && runMode === "historical" && product.scenario_quantity === order) return status;
   if (status === "ready_for_approval" && runMode === "live" && product.order_ready_quantity === order) return status;
   return "hold";
+}
+
+function renderReceiptTiming(product) {
+  let hasTiming = false;
+  for (const [id, entries, label] of [
+    ["qualifying-receipts", product.qualifying_receipts, "Eligible receipts due"],
+    ["later-receipts", product.later_receipts, "Receipts outside the protection window due"]
+  ]) {
+    const receipts = (entries || []).filter(receipt => receipt.units > 0);
+    hasTiming ||= receipts.length > 0;
+    $(id).hidden = inventoryIsTrial || !receipts.length;
+    write(id, receipts.length
+      ? `${label} ${list.format(receipts.map(({due_week, units}) =>
+        `${date(due_week)} (${format(units, integer)} ${units === 1 ? "unit" : "units"})`))}.`
+      : "");
+  }
+  const shortageWeeks = product.pre_arrival_shortage_weeks || [];
+  $("pre-arrival-shortage").hidden = inventoryIsTrial || !shortageWeeks.length;
+  write("pre-arrival-shortage", shortageWeeks.length
+    ? `Projected shortage before a dated receipt in ${shortageWeeks.length === 1 ? "the week" : "weeks"} starting ${list.format(shortageWeeks.map(week => date(week)))}.`
+    : "");
+  return hasTiming || shortageWeeks.length > 0;
 }
 
 function updateOrder() {
@@ -311,9 +336,12 @@ function updateOrder() {
   $("order-units").hidden = !valid;
   write("inventory-error", errors.join(" "));
   const inputSource = $("inventory-input-source");
+  const hasReceiptTiming = renderReceiptTiming(product);
   inputSource.dataset.source = inventoryIsTrial ? "scenario" : product.inventory_source || "unknown";
   inputSource.hidden = !inventoryIsTrial;
-  inputSource.textContent = inventoryIsTrial ? "Using what-if balances." : "";
+  inputSource.textContent = inventoryIsTrial
+    ? `Using what-if balances.${hasReceiptTiming ? " Receipt timing applies to saved balances only." : ""}`
+    : "";
 }
 
 function resetInventory() {
@@ -341,7 +369,16 @@ function renderProduct() {
   const inactive = format(product.zero_sales_weeks, integer);
   write("product-activity", `${lastSale} | ${inactive} trailing zero-sales ${product.zero_sales_weeks === 1 ? "week" : "weeks"}`);
   $("order-review").hidden = !product.review_required;
-  write("review-reason", product.review_reason || "Confirm the SKU is active and available before ordering.");
+  const disposition = product.activity_disposition;
+  const decision = runMode === "live" && disposition && disposition.as_of === summary.forecast_week
+    ? disposition.decision : null;
+  $("order-review").dataset.decision = decision || "";
+  const dispositionHeading = decision === "confirm_active" ? "Activity confirmed"
+    : decision === "keep_on_hold" ? "Activity hold retained" : null;
+  write("review-heading", dispositionHeading || "Manual review required");
+  write("review-reason", dispositionHeading
+    ? `Buyer decision on ${date(disposition.as_of)}. ${disposition.reason}`
+    : product.review_reason || "Confirm the SKU is active and available before ordering.");
   write("point-value", `${format(product.point)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
   write("interval-value", `${format(product.lower)} to ${format(product.upper)} units`);
@@ -354,7 +391,7 @@ function renderProduct() {
   if (product.inventory_source === "provided" && product.inventory_as_of) {
     source += ` Inventory as of ${date(product.inventory_as_of)}.`;
   }
-  if (product.inventory_source === "provided" && product.inbound_after_protection > 0) {
+  if (product.inventory_source === "provided" && product.inbound_after_protection > 0 && !product.later_receipts?.length) {
     source += ` Excludes ${format(product.inbound_after_protection, integer)} later inbound units.`;
   }
   const savedSource = $("inventory-source");
@@ -470,6 +507,9 @@ if (skus.length) {
   const expiry = runMode === "live" && validApprovalWindow
     ? ` Approval window ends ${utcDateTime.format(approvalExpiry)} UTC.` : "";
   write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}${expiry}`);
+  $("approval-export-note").hidden = runMode !== "live";
+  $("approval-run-id").hidden = !validLiveRunId || runMode !== "live";
+  if (validLiveRunId && runMode === "live") write("approval-run-value", summary.run_id);
   const protection = summary.lead_weeks + summary.review_weeks;
   const cutoff = summary.forecast_week && summary.protection_end_exclusive
     ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`

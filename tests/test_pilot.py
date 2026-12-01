@@ -66,7 +66,7 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
         assert plan["order_ready_quantity"] is None
     assert (output / "index.html").resolve().parent == (output / "current").resolve()
     assert (output / "order_ready.csv").read_text().splitlines() == [
-        "sku,review_week,order_ready_quantity,approval_expires_at"
+        "sku,review_week,order_ready_quantity,approval_expires_at,run_id"
     ]
     input_hashes = json.loads((output / "run_audit.json").read_text())["pilot_input_sha256"]
     assert input_hashes["sales"] == hashlib.sha256(inactive.read_bytes()).hexdigest()
@@ -125,7 +125,7 @@ def test_positive_approval_queue_excludes_assumed_and_unmatched_rows(tmp_path):
         "sku": "PANTRY-LG", "review_week": "2024-12-30", "scenario_quantity": str(plan["order_quantity"]),
     }]
     assert list(csv.DictReader((output / "stock_exclusions.csv").open())) == [{
-        "sku": "OUTSIDE", "source": "inventory", "week": "2024-12-30", "reason": "not_in_sales",
+        "sku": "OUTSIDE", "source": "inventory", "week": "2024-12-30", "reason": "not_in_sales", "units": "12",
     }]
     audit = json.loads((output / "run_audit.json").read_text())
     assert audit["pilot_input_sha256"]["availability"] == hashlib.sha256(availability.read_bytes()).hexdigest()
@@ -291,3 +291,111 @@ def test_fresh_live_date_uses_shared_approval_and_stale_snapshot_holds(tmp_path,
     snapshot.write_text(json.dumps(modified))
     with TestClient(create_app(snapshot)) as client:
         assert client.get("/v1/skus/PANTRY-LG").status_code == 503
+
+
+def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatch):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = tmp_path / "build"
+    monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2024, 12, 30, 12, tzinfo=UTC))
+    availability = tmp_path / "availability.csv"
+    availability.write_text(
+        "sku,week,status\n" + "".join(f"PANTRY-LG,2024-12-{day:02d},available\n" for day in (2, 9, 16, 23))
+    )
+    inbound = tmp_path / "inbound.csv"
+    original = (examples / "inbound.csv").read_text()
+    inbound.write_text(original.replace("PANTRY-LG,2025-01-06", "PANTY-LG,2025-01-06"))
+    options = {
+        "weekly_sales_path": examples / "weekly_sales.csv",
+        "inventory_path": examples / "inventory.csv",
+        "inbound_path": inbound,
+        "receipts_complete_as_of": date(2024, 12, 30),
+        "live_availability_path": availability,
+    }
+    settings = RunSettings(run_mode="live", planning_policy="buffered_baseline", service_quantile=0.90)
+    first = run_pipeline(output, tmp_path / "cache", settings, **options)
+    pantry = next(row for row in first["skus"] if row["sku"] == "PANTRY-LG")
+    assert pantry["order_quantity"] == 366 and pantry["order_ready_quantity"] is None
+    assert pantry["hold_reasons"] == ["unreconciled_receipts"]
+    assert all("unreconciled_receipts" in row["hold_reasons"] for row in first["skus"])
+    assert first["summary"]["unreconciled_receipt_count"] == 1
+    assert list(csv.DictReader((output / "order_ready.csv").open())) == []
+    assert list(csv.DictReader((output / "stock_exclusions.csv").open())) == [{
+        "sku": "PANTY-LG", "source": "inbound", "week": "2025-01-06", "reason": "not_in_sales", "units": "5",
+    }]
+    with TestClient(create_app(output / "snapshot.json")) as client:
+        assert client.get("/v1/skus/PANTRY-LG").json()["hold_reasons"] == ["unreconciled_receipts"]
+
+    sales = tmp_path / "sales.csv"
+    original_sales = (examples / "weekly_sales.csv").read_text()
+    known_outside = [
+        f"OUTSIDE-COHORT,{row.split(',')[1]},0\n"
+        for row in original_sales.splitlines() if row.startswith("PANTRY-LG,")
+    ]
+    sales.write_text(original_sales + "".join(known_outside))
+    inbound.write_text(original + "OUTSIDE-COHORT,2025-01-06,3\nMISSING-ZERO,2025-01-06,0\n")
+    next_run = run_pipeline(output, tmp_path / "cache", settings, **{**options, "weekly_sales_path": sales})
+    assert next_run["summary"]["unreconciled_receipt_count"] == 0
+    order = next(csv.DictReader((output / "order_ready.csv").open()))
+    assert order["order_ready_quantity"] == "361"
+    assert order["run_id"] == next_run["summary"]["run_id"] != first["summary"]["run_id"]
+    assert (output / "current").resolve().name == f'run-{order["run_id"]}'
+
+
+def test_dated_receipts_flag_projected_shortage_even_with_no_order_needed(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    inbound = tmp_path / "inbound.csv"
+    inbound.write_text("sku,due_week,units\nPANTRY-LG,2025-01-06,1000\nPANTRY-LG,2025-01-13,5\n")
+    output = tmp_path / "build"
+    snapshot = run_pipeline(
+        output, tmp_path / "cache", weekly_sales_path=examples / "weekly_sales.csv",
+        inventory_path=examples / "inventory.csv", inbound_path=inbound, receipts_complete_as_of=date(2024, 12, 30),
+    )
+    item = next(row for row in snapshot["skus"] if row["sku"] == "PANTRY-LG")
+    assert item["order_status"] == "no_order" and item["order_quantity"] == 0
+    assert item["qualifying_receipts"] == [{"due_week": "2025-01-06", "units": 1000}]
+    assert item["later_receipts"] == [{"due_week": "2025-01-13", "units": 5}]
+    assert item["pre_arrival_shortage_weeks"] == ["2024-12-30"]
+
+
+def test_dated_activity_disposition_preserves_the_flag_and_other_holds(tmp_path, monkeypatch):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2024, 12, 30, 12, tzinfo=UTC))
+    sales = tmp_path / "sales.csv"
+    rows = list(csv.DictReader((examples / "weekly_sales.csv").open()))
+    with sales.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=("sku", "week", "units"))
+        writer.writeheader()
+        for row in rows:
+            if row["sku"] == "PANTRY-LG" and row["week"] >= "2024-11-04":
+                row["units"] = "0"
+            writer.writerow(row)
+    dispositions = tmp_path / "activity.csv"
+    dispositions.write_text(
+        "sku,as_of,decision,reason\nPANTRY-LG,2024-12-30,confirm_active,Buyer confirmed active listing\n"
+    )
+    output = tmp_path / "build"
+    settings = RunSettings(run_mode="live")
+    inputs = {
+        "weekly_sales_path": sales,
+        "inventory_path": examples / "inventory.csv",
+        "activity_dispositions_path": dispositions,
+        "no_open_receipts": True,
+        "receipts_complete_as_of": date(2024, 12, 30),
+    }
+    snapshot = run_pipeline(output, tmp_path / "cache", settings, **inputs)
+    item = next(row for row in snapshot["skus"] if row["sku"] == "PANTRY-LG")
+    record = {"as_of": "2024-12-30", "decision": "confirm_active", "reason": "Buyer confirmed active listing"}
+    assert item["review_required"] is True
+    assert item["activity_disposition"] == record
+    assert item["hold_reasons"] == ["unverified_availability"]
+    audit = json.loads((output / "run_audit.json").read_text())
+    assert audit["order_review"]["activity_dispositions"] == [{"sku": "PANTRY-LG", **record}]
+    with TestClient(create_app(output / "snapshot.json")) as client:
+        assert client.get("/v1/skus/PANTRY-LG").json()["activity_disposition"] == record
+    dispositions.write_text(dispositions.read_text().replace("confirm_active", "keep_on_hold"))
+    snapshot = run_pipeline(output, tmp_path / "cache", settings, **inputs)
+    item = next(row for row in snapshot["skus"] if row["sku"] == "PANTRY-LG")
+    assert item["hold_reasons"] == ["unverified_availability", "activity_review"]
+    dispositions.write_text(dispositions.read_text().replace("2024-12-30", "2024-12-23"))
+    with pytest.raises(ValueError, match="Activity disposition dates must match"):
+        run_pipeline(output, tmp_path / "cache", settings, **inputs)

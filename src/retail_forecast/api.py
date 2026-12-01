@@ -1,14 +1,19 @@
 """Read-only FastAPI service over a complete, atomically replaced forecast snapshot."""
 
+from contextlib import nullcontext
 import csv
 from datetime import date, timedelta
 from functools import lru_cache
+from io import StringIO
 import json
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Literal, Optional, TextIO
 
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field, model_validator
+from filelock import FileLock
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import __version__
 from .approval import APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, approval_window, assess_order, business_zone, held_order
@@ -34,9 +39,13 @@ class SnapshotMetadata(BaseModel):
     business_timezone: Optional[str] = None
     approval_starts_at: Optional[str] = None
     approval_expires_at: Optional[str] = None
+    run_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    unreconciled_receipt_count: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def validate_protection_end(self):
+        if self.run_id is not None and self.run_mode != "live":
+            raise ValueError("Only a live approval snapshot has a buying run ID.")
         expected = (date.fromisoformat(self.forecast_week) + timedelta(weeks=self.lead_weeks + self.review_weeks)).isoformat()
         if self.protection_end_exclusive is not None and self.protection_end_exclusive != expected:
             raise ValueError("Protection cutoff does not match the snapshot review and lead time.")
@@ -54,6 +63,32 @@ class SnapshotMetadata(BaseModel):
         if self.business_timezone is None:
             return None
         return approval_window(date.fromisoformat(self.forecast_week), business_zone(self.business_timezone))
+
+
+class DatedReceipt(BaseModel):
+    due_week: str
+    units: int = Field(gt=0)
+
+    @field_validator("due_week")
+    @classmethod
+    def validate_due_week(cls, value):
+        monday = date.fromisoformat(value)
+        if monday.weekday() != 0 or monday.isoformat() != value:
+            raise ValueError("Receipt weeks must use Monday dates in YYYY-MM-DD format.")
+        return value
+
+
+class ActivityDisposition(BaseModel):
+    as_of: str
+    decision: Literal["confirm_active", "keep_on_hold"]
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, reason):
+        if not reason.strip():
+            raise ValueError("Activity review reason cannot be blank.")
+        return reason
 
 
 class Plan(Product):
@@ -82,19 +117,25 @@ class Plan(Product):
     receipt_attested_as_of: Optional[str] = None
     saved_receipt_attested_as_of: Optional[str] = None
     verified_available_weeks: int = Field(default=0, ge=0, le=LIVE_AVAILABILITY_WEEKS)
+    unreconciled_receipt_count: int = Field(default=0, ge=0)
     planning_policy: str = "forecast"
     inventory_as_of: Optional[str] = None
     inbound_after_protection: Optional[int] = 0
+    qualifying_receipts: list[DatedReceipt] = Field(default_factory=list)
+    later_receipts: list[DatedReceipt] = Field(default_factory=list)
+    pre_arrival_shortage_weeks: list[str] = Field(default_factory=list)
     last_sale_week: Optional[str] = None
     zero_sales_weeks: Optional[int] = None
     review_required: Optional[bool] = None
     review_reason: Optional[str] = None
+    activity_disposition: Optional[ActivityDisposition] = None
     protection_calibration_n: Optional[int] = None
     protection_calibration_weeks: Optional[int] = None
     run_mode: Literal["historical", "live"]
     business_timezone: Optional[str] = None
     approval_starts_at: Optional[str] = None
     approval_expires_at: Optional[str] = None
+    run_id: Optional[str] = None
     order_status: Literal["hold", "no_order", "scenario_ready", "ready_for_approval"]
     order_ready_quantity: Optional[int] = None
     scenario_quantity: Optional[int] = None
@@ -118,11 +159,24 @@ def _validate_stored_plan(item, fields, *, legacy: bool) -> Plan:
             raise ValueError("Snapshot indicative quantity disagrees with its inventory position.")
         if plan.receipt_source == "confirmed_zero" and (plan.on_order or plan.inbound_after_protection):
             raise ValueError("Snapshot confirms zero receipts but contains inbound stock.")
+        if plan.run_mode == "live" or "qualifying_receipts" in item or "later_receipts" in item:
+            dates = [receipt.due_week for receipt in [*plan.qualifying_receipts, *plan.later_receipts]]
+            if (
+                dates != sorted(set(dates))
+                or sum(receipt.units for receipt in plan.qualifying_receipts) != plan.on_order
+                or sum(receipt.units for receipt in plan.later_receipts) != plan.inbound_after_protection
+                or any(not plan.forecast_week < receipt.due_week < plan.protection_end_exclusive
+                       for receipt in plan.qualifying_receipts)
+                or any(receipt.due_week < plan.protection_end_exclusive for receipt in plan.later_receipts)
+            ):
+                raise ValueError("Snapshot receipt schedule disagrees with the dates or totals in the plan.")
         expected = assess_order(
             run_mode=plan.run_mode, review_week=plan.forecast_week, quantity=plan.order_quantity,
             inventory_source=plan.inventory_source, inventory_as_of=plan.inventory_as_of,
             receipt_source=plan.receipt_source, receipt_attested_as_of=plan.receipt_attested_as_of,
             verified_available_weeks=plan.verified_available_weeks, activity_review=plan.review_required,
+            unreconciled_receipt_count=plan.unreconciled_receipt_count,
+            activity_disposition=plan.activity_disposition.model_dump() if plan.activity_disposition else None,
             calibration_n=plan.protection_calibration_n or 0, calibration_weeks=plan.protection_calibration_weeks or 0,
             quantile=plan.service_quantile,
         )
@@ -149,7 +203,7 @@ def _read_snapshot(snapshot_path: Path):
     legacy = (
         summary.run_mode is None
         or "approval_expires_at" not in payload["summary"]
-        or (summary.run_mode == "live" and summary.approval_window() is None)
+        or (summary.run_mode == "live" and (summary.approval_window() is None or summary.run_id is None))
     )
     products = [_validate_stored_plan(item, fields, legacy=legacy) for item in payload["skus"]]
     index = {product.sku: product for product in products}
@@ -158,18 +212,69 @@ def _read_snapshot(snapshot_path: Path):
     return summary, index
 
 
-def write_approval_export(snapshot_path: Path, stream: TextIO) -> None:
-    """Export only validated approvals in their recorded business window."""
-    summary, products = _read_snapshot(snapshot_path)
-    window = summary.approval_window()
-    if window is None or not window.is_current():
-        raise ValueError("A current live approval snapshot is required. Rerun with current sales and stock.")
+def _snapshot_revision(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _write_approval_rows(stream, summary, products):
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(APPROVAL_COLUMNS)
     writer.writerows(
-        (product.sku, summary.forecast_week, product.order_ready_quantity, summary.approval_expires_at)
+        (
+            product.sku, summary.forecast_week, product.order_ready_quantity,
+            summary.approval_expires_at, summary.run_id,
+        )
         for product in products.values() if product.order_status == "ready_for_approval"
     )
+
+
+def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path | None = None) -> None:
+    """Validate a live generation and optionally replace an export file atomically."""
+    source = snapshot_path.resolve(strict=True)
+    revision = _snapshot_revision(source)
+    summary, products = _read_snapshot(source)
+    window = summary.approval_window()
+    if window is None or summary.run_id is None:
+        raise ValueError("An identified live approval snapshot is required. Rerun with current sales and stock.")
+    if summary.unreconciled_receipt_count:
+        raise ValueError("Reconcile positive receipts for unknown SKUs before exporting approvals.")
+
+    published = source.name == "snapshot.json" and source.parent.parent.name == ".runs"
+    build_root = source.parents[2] if published else None
+    active = build_root / "current" / "snapshot.json" if build_root is not None else snapshot_path
+    if published and source.parent.name != f"run-{summary.run_id}":
+        raise ValueError("Snapshot run ID disagrees with the published generation.")
+
+    def verify_current():
+        if not window.is_current():
+            raise ValueError("A current live approval snapshot is required. Rerun with current sales and stock.")
+        if active.resolve(strict=True) != source or _snapshot_revision(active) != revision:
+            raise ValueError("The approval snapshot was superseded. Export from the current build.")
+
+    verify_current()
+    if output is None:
+        buffer = StringIO()
+        _write_approval_rows(buffer, summary, products)
+        verify_current()
+        stream.write(buffer.getvalue())
+        return
+
+    destination = output.resolve()
+    producer_lock = build_root / ".build.lock" if build_root is not None else None
+    if destination in (source, producer_lock) or ".runs" in destination.parent.parts:
+        raise ValueError("Choose an approval export path outside the batch generation.")
+    with TemporaryDirectory(prefix=".approval-", dir=output.parent) as stage:
+        staged = Path(stage) / "approval.csv"
+        staged.touch(mode=0o600)
+        with staged.open("w", encoding="utf-8", newline="") as temporary:
+            _write_approval_rows(temporary, summary, products)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        publication = FileLock(producer_lock, timeout=240) if producer_lock is not None else nullcontext()
+        with publication:
+            verify_current()
+            staged.replace(output)
 
 
 def create_app(snapshot_path: Path) -> FastAPI:
@@ -186,15 +291,15 @@ def create_app(snapshot_path: Path) -> FastAPI:
 
     def snapshot():
         try:
-            stat = snapshot_path.stat()
-            return snapshot_for_revision((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            return snapshot_for_revision(_snapshot_revision(snapshot_path))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise HTTPException(503, "Forecast snapshot unavailable. Run a complete batch build.") from exc
 
     @app.get("/healthz")
     def health():
         summary, products = snapshot()
-        return {"status": "ready", "forecast_week": summary.forecast_week, "sku_count": len(products)}
+        return {"status": "ready", "forecast_week": summary.forecast_week, "sku_count": len(products),
+                "run_id": summary.run_id}
 
     @app.get("/v1/skus", response_model=List[Product])
     def list_skus():
@@ -227,6 +332,9 @@ def create_app(snapshot_path: Path) -> FastAPI:
                 receipt_attested_as_of=None,
                 inventory_as_of=product.forecast_week,
                 inbound_after_protection=None,
+                qualifying_receipts=[],
+                later_receipts=[],
+                pre_arrival_shortage_weeks=[],
                 **held_order(*result["hold_reasons"], "what_if"),
             )
         return result

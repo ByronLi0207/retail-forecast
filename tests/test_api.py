@@ -1,8 +1,20 @@
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from datetime import UTC, datetime
+from io import StringIO
 import json
+from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
+from filelock import FileLock
+import pytest
 
-from retail_forecast.api import create_app
+from retail_forecast.api import create_app, write_approval_export
+from retail_forecast.cli import main
+
+
+RUN_ID = "00000000000040008000000000000001"
+NEXT_RUN_ID = "00000000000040008000000000000002"
 
 
 def _payload():
@@ -20,6 +32,28 @@ def _payload():
             "inventory_source": "assumed",
         }],
     }
+
+
+def _live_payload(run_id=RUN_ID):
+    payload = _payload()
+    payload["summary"].update(
+        forecast_week="2024-12-30", run_mode="live", business_timezone="UTC",
+        approval_starts_at="2024-12-30T00:00:00Z", approval_expires_at="2025-01-06T00:00:00Z",
+        run_id=run_id,
+    )
+    payload["skus"][0].update(
+        inventory_source="provided", inventory_as_of="2024-12-30",
+        receipt_source="confirmed_zero", receipt_attested_as_of="2024-12-30",
+        verified_available_weeks=4, review_required=False, protection_calibration_n=16,
+        protection_calibration_weeks=8, order_status="ready_for_approval", order_ready_quantity=90,
+        hold_reasons=[],
+    )
+    return payload
+
+
+@pytest.fixture
+def current_time(monkeypatch):
+    monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2025, 1, 1, tzinfo=UTC))
 
 
 def test_inventory_override_validates_and_preserves_the_saved_snapshot(tmp_path):
@@ -61,3 +95,146 @@ def test_missing_and_replaced_snapshots(tmp_path):
         next_snapshot.write_text(json.dumps(payload))
         next_snapshot.replace(snapshot)
         assert client.get("/healthz").json()["forecast_week"] == "2011-12-12"
+
+
+def test_live_generation_identity_is_reported_and_legacy_approvals_are_held(tmp_path, current_time):
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps(_live_payload(RUN_ID)))
+    with TestClient(create_app(snapshot)) as client:
+        assert client.get("/healthz").json()["run_id"] == RUN_ID
+        row = client.get("/v1/skus/11111a").json()
+        assert row["run_id"] == RUN_ID and row["order_ready_quantity"] == 90
+        legacy = _live_payload()
+        legacy["summary"].pop("run_id")
+        snapshot.write_text(json.dumps(legacy))
+        row = client.get("/v1/skus/11111a").json()
+        assert row["run_id"] is None and row["order_ready_quantity"] is None
+        assert row["hold_reasons"] == ["unverified_snapshot"]
+    stream = StringIO()
+    with pytest.raises(ValueError, match="identified live approval"):
+        write_approval_export(snapshot, stream)
+    assert not stream.getvalue()
+
+
+def test_dated_receipt_schedule_must_match_saved_order_and_cutoff(tmp_path, current_time):
+    snapshot = tmp_path / "snapshot.json"
+    payload = _live_payload()
+    row = payload["skus"][0]
+    row.update(
+        receipt_source="provided", on_order=5, inbound_after_protection=90,
+        order_quantity=85, order_ready_quantity=85,
+        qualifying_receipts=[{"due_week": "2025-01-06", "units": 5}],
+        later_receipts=[{"due_week": "2025-01-13", "units": 90}],
+        pre_arrival_shortage_weeks=["2024-12-30"],
+    )
+    snapshot.write_text(json.dumps(payload))
+    with TestClient(create_app(snapshot)) as client:
+        saved = client.get("/v1/skus/11111a").json()
+        assert saved["qualifying_receipts"] == row["qualifying_receipts"]
+        assert saved["later_receipts"] == row["later_receipts"]
+        trial = client.get("/v1/skus/11111a", params={"on_order": 1, "on_hand": 0}).json()
+        assert not trial["qualifying_receipts"] and not trial["later_receipts"]
+        assert not trial["pre_arrival_shortage_weeks"] and trial["saved_receipt_source"] == "provided"
+
+        row["qualifying_receipts"][0]["units"] = 6
+        snapshot.write_text(json.dumps(payload))
+        assert client.get("/v1/skus/11111a").status_code == 503
+
+        row["qualifying_receipts"] = [{"due_week": "2025-01-13", "units": 5}]
+        snapshot.write_text(json.dumps(payload))
+        assert client.get("/v1/skus/11111a").status_code == 503
+
+        del row["qualifying_receipts"], row["later_receipts"]
+        snapshot.write_text(json.dumps(payload))
+        assert client.get("/v1/skus/11111a").status_code == 503
+
+
+@pytest.mark.parametrize("invalid", ["expired", "corrupt", "unreconciled"])
+def test_failed_file_export_preserves_the_preceding_csv(tmp_path, monkeypatch, capsys, current_time, invalid):
+    snapshot = tmp_path / "snapshot.json"
+    output = tmp_path / "buyer-approval.csv"
+    snapshot.write_text(json.dumps(_live_payload()))
+    output.write_text("previous contents\n")
+    arguments = ["export-approval", "--snapshot", str(snapshot), "--output", str(output)]
+    main(arguments)
+    assert list(csv.DictReader(output.read_text().splitlines())) == [{
+        "sku": "11111A", "review_week": "2024-12-30", "order_ready_quantity": "90",
+        "approval_expires_at": "2025-01-06T00:00:00Z", "run_id": RUN_ID,
+    }]
+    assert not capsys.readouterr().out
+    original = output.read_bytes()
+
+    if invalid == "expired":
+        monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2025, 1, 6, tzinfo=UTC))
+    elif invalid == "corrupt":
+        snapshot.write_text("incomplete")
+    else:
+        payload = _live_payload(NEXT_RUN_ID)
+        payload["summary"]["unreconciled_receipt_count"] = 1
+        payload["skus"][0].update(
+            order_status="hold", order_ready_quantity=None, hold_reasons=["unreconciled_receipts"],
+        )
+        snapshot.write_text(json.dumps(payload))
+    with pytest.raises(SystemExit) as failure:
+        main(arguments)
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out and "Approval export failed" in result.err
+    if invalid == "unreconciled":
+        assert "Reconcile positive receipts" in result.err
+    assert output.read_bytes() == original
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["buyer-approval.csv", "snapshot.json"]
+
+
+@pytest.fixture
+def published_build(tmp_path):
+    runs = tmp_path / ".runs"
+    previous = runs / f"run-{RUN_ID}"
+    active = runs / f"run-{NEXT_RUN_ID}"
+    for directory, run_id in [(previous, RUN_ID), (active, NEXT_RUN_ID)]:
+        directory.mkdir(parents=True)
+        (directory / "snapshot.json").write_text(json.dumps(_live_payload(run_id)))
+    current = tmp_path / "current"
+    current.symlink_to(previous.relative_to(tmp_path))
+    return current, previous, active
+
+
+def test_same_week_exports_reject_a_superseded_published_generation(tmp_path, current_time, published_build):
+    current, previous, active = published_build
+    current.unlink()
+    current.symlink_to(active.relative_to(tmp_path))
+    stream = StringIO()
+    with pytest.raises(ValueError, match="superseded"):
+        write_approval_export(previous / "snapshot.json", stream)
+    assert not stream.getvalue()
+
+    write_approval_export(tmp_path / "current" / "snapshot.json", stream)
+    assert next(csv.DictReader(stream.getvalue().splitlines()))["run_id"] == NEXT_RUN_ID
+
+
+def test_export_cannot_replace_the_producer_lock(tmp_path, current_time, published_build):
+    current, _, _ = published_build
+    lock = tmp_path / ".build.lock"
+    with pytest.raises(ValueError, match="outside the batch generation"):
+        write_approval_export(current / "snapshot.json", StringIO(), output=lock)
+    assert not lock.exists()
+
+
+def test_generation_superseded_during_csv_staging_preserves_previous_export(tmp_path, current_time, published_build):
+    current, _, active = published_build
+    output = tmp_path / "buyer-approval.csv"
+    output.write_text("previous contents\n")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with FileLock(tmp_path / ".build.lock"):
+            pending = executor.submit(write_approval_export, current / "snapshot.json", StringIO(), output=output)
+            deadline = monotonic() + 5
+            while not any(tmp_path.glob(".approval-*/approval.csv")) and not pending.done() and monotonic() < deadline:
+                sleep(0.01)
+            assert any(tmp_path.glob(".approval-*/approval.csv"))
+            replacement = tmp_path / ".next"
+            replacement.symlink_to(active.relative_to(tmp_path))
+            replacement.replace(current)
+        with pytest.raises(ValueError, match="superseded"):
+            pending.result(timeout=5)
+    assert output.read_text() == "previous contents\n"
+    assert not list(tmp_path.glob(".approval-*"))

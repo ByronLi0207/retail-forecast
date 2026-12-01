@@ -337,14 +337,24 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         else "Missing availability records leave historical stockouts unobserved."
     )
     approval_note = (
-        "In live mode, ready quantities require buyer approval. Held proposals are indicative."
+        "Offline quantities are advisory. Export approval from the latest live snapshot before buyer sign-off."
         if summary.get("run_mode") == "live"
         else "Historical scenario quantities are for analysis. Held proposals are indicative."
     )
+    risk_count = summary.get("pre_arrival_risk_skus", 0)
+    risk_note = ""
+    if risk_count:
+        risk_subject = "SKU shows" if risk_count == 1 else "SKUs show"
+        risk_note = f" {risk_count:,} {risk_subject} a projected shortage before a dated receipt."
+    review_note = (
+        f"{review:,} SKUs triggered activity review after at least {review_weeks} trailing zero-sales weeks."
+        if summary.get("run_mode") == "live"
+        else f"{review:,} SKU proposals require review for at least {review_weeks} trailing zero-sales weeks."
+    )
     items = [
         ("Data and activity review", data_note + f"and covers {audit['full_weeks']} full weeks. "
-         f"{availability_note} {review:,} SKU proposals require review for at least {review_weeks} trailing zero-sales weeks."),
-        ("Order approval and receipt cutoffs", f"{approval_note} {receipt_rule} "
+         f"{availability_note} {review_note}"),
+        ("Order approval and receipt cutoffs", f"{approval_note} {receipt_rule}{risk_note} "
          "Check actual stock and supplier terms before ordering."),
         ("Forecast monitoring", "Track weekly coverage and error by segment after launch. Shifts in promotions, the catalog "
          "or supplier timing can change intervals, stockout rates and the cost trade-off."),

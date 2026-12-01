@@ -1,6 +1,7 @@
 """Freeze a retailer pilot on known weeks, then evaluate a separate held-out CSV."""
 
 import argparse
+from datetime import UTC, datetime
 import hashlib
 from importlib.metadata import version
 import json
@@ -15,8 +16,7 @@ from retail_forecast import data, forecast, inventory
 from retail_forecast.source import sha256_file
 
 
-SCHEMA_VERSION = 2
-OPENING_RULE = "Ceiling of prior four-week mean sales times lead-plus-review weeks; zero inbound."
+SCHEMA_VERSION = 3
 
 
 def _code_fingerprints():
@@ -88,6 +88,39 @@ def _monday_index(sales):
     return pd.DatetimeIndex(sales["week"].unique()).sort_values()
 
 
+def _opening_state(args, panel, skus, review):
+    if args.opening_stock is None:
+        weekly = panel.pivot(index="week", columns="sku", values="units").sort_index()
+        balances = weekly.tail(4).mean().mul(args.lead_weeks + 1)
+        return {
+            "source": "historical_sales_estimate",
+            "as_of": review.date().isoformat(),
+            "stock": [{"sku": sku, "on_hand": math.ceil(balances[sku])} for sku in skus],
+            "receipts": [],
+            "inputs_sha256": {},
+        }
+
+    stock = data.read_inventory(args.opening_stock)
+    inbound = data.read_inbound(args.opening_inbound)
+    if set(stock["sku"]) != set(skus):
+        raise ValueError("Opening stock must cover exactly the frozen cohort.")
+    if not stock["as_of"].eq(review).all():
+        raise ValueError(f"Opening stock as_of must be the first holdout Monday, {review.date().isoformat()}.")
+    if not set(inbound["sku"]).issubset(skus):
+        raise ValueError("Opening inbound contains SKU codes outside the frozen cohort.")
+    if not inbound["due_week"].gt(review).all():
+        raise ValueError("Opening inbound must arrive after the first holdout Monday; reconcile receipts already due.")
+    receipts = inbound.sort_values(["due_week", "sku"]).copy()
+    receipts["due_week"] = receipts["due_week"].dt.strftime("%Y-%m-%d")
+    return {
+        "source": "provided",
+        "as_of": review.date().isoformat(),
+        "stock": stock.sort_values("sku")[["sku", "on_hand"]].to_dict("records"),
+        "receipts": receipts[["sku", "due_week", "units"]].to_dict("records"),
+        "inputs_sha256": {"stock": stock.attrs["sha256"], "inbound": inbound.attrs["sha256"]},
+    }
+
+
 def _freeze(args):
     protection_weeks = args.lead_weeks + 1
     if args.calibration_weeks < max(4, protection_weeks) or args.test_weeks < max(4, protection_weeks):
@@ -96,6 +129,12 @@ def _freeze(args):
         raise ValueError("Select a positive number of SKUs per segment.")
     if any(not math.isfinite(value) or value < 0 for value in (args.holding_cost, args.shortage_cost)):
         raise ValueError("Holding and shortage costs must be finite and nonnegative.")
+    if (args.opening_stock is None) != (args.opening_inbound is None):
+        raise ValueError("Provide both --opening-stock and --opening-inbound, including a header-only ledger if empty.")
+    if (args.incumbent_policy is None) != (args.incumbent_quantile is None) or (
+        args.opening_stock is not None and args.incumbent_policy is None
+    ):
+        raise ValueError("Set both --incumbent-policy and --incumbent-quantile for the retailer opening state.")
 
     history = data.read_weekly_sales(args.history)
     history_hash = history.attrs["sha256"]
@@ -104,16 +143,17 @@ def _freeze(args):
     skus = [record["sku"] for record in cohort]
     availability_hash = _validate_availability(args.history_availability, history, skus, "History")
     panel = _with_segments(history, cohort)
+    holdout_start = weeks[-1] + pd.Timedelta(weeks=1)
+    holdout_end = weeks[-1] + pd.Timedelta(weeks=args.test_weeks)
+    opening = _opening_state(args, panel, skus, holdout_start)
     frozen = forecast.run_forecast(
         panel, calibration_weeks=args.calibration_weeks, test_weeks=0, lead_weeks=args.lead_weeks,
     )
-    holdout_start = weeks[-1] + pd.Timedelta(weeks=1)
-    holdout_end = weeks[-1] + pd.Timedelta(weeks=args.test_weeks)
-    opening = panel.pivot(index="week", columns="sku", values="units").sort_index().tail(4).mean()
     candidate = args.policy
     comparator = "buffered_baseline" if candidate == "forecast" else "forecast"
     manifest = {
         "schema_version": SCHEMA_VERSION,
+        "frozen_at_utc": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "code_sha256": _code_fingerprints(),
         "dependency_versions": _dependency_versions(),
         "history_sha256": history_hash,
@@ -126,14 +166,17 @@ def _freeze(args):
         "cohort": cohort,
         "candidate_policy": candidate,
         "comparator_policy": comparator,
+        "incumbent_policy": args.incumbent_policy or "forecast",
+        "incumbent_quantile": args.incumbent_quantile if args.incumbent_quantile is not None else 0.85,
         "success_thresholds": {
             "minimum_cost_improvement": args.minimum_cost_improvement,
             "maximum_unmet_unit_rate": args.maximum_unmet_unit_rate,
         },
         "forecast_model": frozen.model,
         "model_selection": frozen.diagnostics["selection"],
-        "opening_inventory_rule": OPENING_RULE,
-        "opening_on_hand_units": sum(math.ceil(protection_weeks * value) for value in opening),
+        "opening": opening,
+        "opening_on_hand_units": sum(row["on_hand"] for row in opening["stock"]),
+        "opening_on_order_units": sum(row["units"] for row in opening["receipts"]),
         "settings": {
             "calibration_weeks": args.calibration_weeks,
             "test_weeks": args.test_weeks,
@@ -170,14 +213,14 @@ def _protection_score(result, model, quantile):
 
 
 def _policy_reports(result, replay, manifest):
-    quantile = manifest["settings"]["service_quantile"]
     scores = result.metrics.loc[result.metrics["segment"].eq("all")].set_index("model")
-    policies = replay.policies.loc[replay.policies["quantile"].eq(quantile)].set_index("policy")
+    policies = replay.policies.set_index(["policy", "quantile"])
     rows = []
-    for role in ("candidate", "comparator"):
+    for role in ("candidate", "comparator", "incumbent"):
         policy = manifest[f"{role}_policy"]
+        quantile = manifest["incumbent_quantile"] if role == "incumbent" else manifest["settings"]["service_quantile"]
         model = result.model if policy == "forecast" else forecast.TRAILING_MEAN_MODEL
-        row = policies.loc[policy]
+        row = policies.loc[(policy, quantile)]
         wape = float(scores.loc[model, "wape"])
         count, pinball = _protection_score(result, model, quantile)
         units = int(row["units"])
@@ -224,6 +267,26 @@ def _pilot_decision(candidate, comparator, thresholds):
     }
 
 
+def _paired_weekly_differences(replay, candidate, references):
+    def series(row):
+        return pd.DataFrame(replay.weekly[row["policy"], row["quantile"]])
+
+    def describe(values):
+        return {"mean": float(values.mean()), "min": float(values.min()), "max": float(values.max())}
+
+    selected = series(candidate)
+    comparisons = []
+    for reference in references:
+        difference = selected - series(reference)
+        comparisons.append({
+            "reference": reference["role"],
+            "weeks": len(difference),
+            "cost_gbp": describe(difference["total_cost"]),
+            "unmet_units": describe(difference["unmet_units"]),
+        })
+    return comparisons
+
+
 def _evaluate(args):
     manifest = _read_manifest(args.manifest, args.fingerprint)
     history = data.read_weekly_sales(args.history)
@@ -248,19 +311,27 @@ def _evaluate(args):
     )
     if result.diagnostics["selection"] != manifest["model_selection"]:
         raise ValueError("Model selection did not reproduce the frozen history-only result.")
+    opening = manifest["opening"]
+    if opening["as_of"] != manifest["holdout_start"]:
+        raise ValueError("Opening inventory must be dated to the first holdout Monday.")
     replay = inventory.run_inventory(
         panel, result, lead_weeks=settings["lead_weeks"], service_quantile=settings["service_quantile"],
         holding_cost=settings["holding_cost"], shortage_cost=settings["shortage_cost"],
         planning_policy=manifest["candidate_policy"],
+        opening_inventory=pd.DataFrame(opening["stock"], columns=["sku", "on_hand"]),
+        opening_receipts=pd.DataFrame(opening["receipts"], columns=["sku", "due_week", "units"]),
+        capture_weekly=True,
     )
-    if replay.settings["opening_on_hand_units"] != manifest["opening_on_hand_units"]:
-        raise ValueError("Replay opening inventory did not reproduce the frozen value.")
+    for key in ("opening_on_hand_units", "opening_on_order_units"):
+        if replay.settings[key] != manifest[key]:
+            raise ValueError("Replay opening inventory did not reproduce the frozen balances.")
     policies = _policy_reports(result, replay, manifest)
-    candidate, comparator = policies
+    candidate, comparator, incumbent = policies
     report = {
         "schema_version": SCHEMA_VERSION,
         "status": "frozen_holdout_replay",
         "manifest_sha256": args.fingerprint.lower(),
+        "frozen_at_utc": manifest["frozen_at_utc"],
         "holdout_sha256": holdout.attrs["sha256"],
         "holdout_availability_sha256": availability_hash,
         "holdout_start": manifest["holdout_start"],
@@ -268,10 +339,17 @@ def _evaluate(args):
         "cohort_size": len(cohort),
         "availability": {"fully_available_sku_weeks": len(cohort) * len(expected_dates)},
         "opening_on_hand_units": manifest["opening_on_hand_units"],
+        "opening_on_order_units": manifest["opening_on_order_units"],
+        "opening_source": opening["source"],
+        "opening_inputs_sha256": opening["inputs_sha256"],
         "currency": replay.settings["currency"],
         "settings": settings,
         "policies": policies,
         "decision": _pilot_decision(candidate, comparator, manifest["success_thresholds"]),
+        "decision_reference": "comparator",
+        "incumbent_decision": _pilot_decision(candidate, incumbent, manifest["success_thresholds"]),
+        "paired_weekly_definition": "Candidate minus reference; descriptive simulated weekly differences.",
+        "paired_weekly_differences": _paired_weekly_differences(replay, candidate, [comparator, incumbent]),
     }
     content = _encode(report)
     if args.output is None:
@@ -302,6 +380,10 @@ def main(argv=None):
     freeze.add_argument("--lead-weeks", type=int, choices=range(1, 5), default=1)
     freeze.add_argument("--policy", choices=inventory.PLANNING_POLICIES, default="forecast")
     freeze.add_argument("--service-quantile", type=float, choices=inventory.SERVICE_QUANTILES, default=0.85)
+    freeze.add_argument("--incumbent-policy", choices=inventory.PLANNING_POLICIES, help="Current calibrated buying policy.")
+    freeze.add_argument("--incumbent-quantile", type=float, choices=inventory.SERVICE_QUANTILES)
+    freeze.add_argument("--opening-stock", type=Path, help="Opening inventory CSV (sku,as_of,on_hand).")
+    freeze.add_argument("--opening-inbound", type=Path, help="Frozen outstanding receipts CSV (sku,due_week,units).")
     freeze.add_argument("--holding-cost", type=float, default=0.08)
     freeze.add_argument("--shortage-cost", type=float, default=1.50)
     freeze.add_argument(

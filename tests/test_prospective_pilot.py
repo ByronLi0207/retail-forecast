@@ -72,12 +72,63 @@ def test_freeze_and_evaluate_the_same_two_policies_on_an_unseen_block(tmp_path, 
         "unmet_unit_rate": {"maximum": 0.10, "observed": 0.0, "passed": True},
     }
     assert {row["policy"] for row in report["policies"]} == {"forecast", "buffered_baseline"}
-    for row in report["policies"]:
+    for row in report["policies"][:2]:
         assert row["weekly_wape"] == pytest.approx(0.16875)
         assert row["protection_pinball_loss"] == pytest.approx(0.1)
         assert row["settled_protection_sku_weeks"] == 3
         assert row["unmet_units"] == 0
         assert row["modeled_total_cost"] == pytest.approx(0.8)
+
+
+def test_freeze_binds_dated_opening_state_and_an_independent_incumbent(tmp_path):
+    history, availability = _write_block(tmp_path, "history", WEEKS[:24], [10] * 24)
+    opening_stock = tmp_path / "stock.csv"
+    opening_inbound = tmp_path / "inbound.csv"
+    _write(opening_stock, ("sku", "as_of", "on_hand"), [("A", "2025-06-23", 2)])
+    _write(opening_inbound, ("sku", "due_week", "units"), [("A", "2025-06-30", 15), ("A", "2025-07-21", 30)])
+    manifest = tmp_path / "pilot.json"
+    freeze = _pilot(
+        "freeze", "--history", history, "--history-availability", availability, "--manifest", manifest,
+        "--calibration-weeks", 8, "--test-weeks", 4, "--policy", "forecast", "--service-quantile", 0.85,
+        "--incumbent-policy", "buffered_baseline", "--incumbent-quantile", 0.95,
+        "--opening-stock", opening_stock, "--opening-inbound", opening_inbound,
+        "--minimum-cost-improvement", 0.05, "--maximum-unmet-unit-rate", 0.10,
+    )
+    assert freeze.returncode == 0, freeze.stderr
+    frozen = json.loads(manifest.read_text())
+    assert frozen["opening"]["as_of"] == "2025-06-23"
+    assert frozen["opening"]["stock"] == [{"sku": "A", "on_hand": 2}]
+    assert len(frozen["opening"]["inputs_sha256"]["stock"]) == 64
+    assert len(frozen["opening"]["inputs_sha256"]["inbound"]) == 64
+    assert [(row["due_week"], row["units"]) for row in frozen["opening"]["receipts"]] == [
+        ("2025-06-30", 15), ("2025-07-21", 30),
+    ]
+    assert frozen["incumbent_policy"] == "buffered_baseline"
+    assert frozen["incumbent_quantile"] == 0.95
+    assert frozen["frozen_at_utc"].endswith("Z")
+
+    # Evaluation consumes the state covered by the independently retained manifest digest.
+    opening_stock.unlink()
+    opening_inbound.unlink()
+    holdout, holdout_availability = _write_block(tmp_path, "holdout", WEEKS[24:], [12, 8, 11, 9])
+    result = _evaluate((manifest, freeze.stdout.strip(), history, availability), holdout, holdout_availability)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["opening_on_hand_units"] == 2
+    assert report["opening_on_order_units"] == 45
+    assert [(row["role"], row["policy"], row["quantile"]) for row in report["policies"]] == [
+        ("candidate", "forecast", 0.85),
+        ("comparator", "buffered_baseline", 0.85),
+        ("incumbent", "buffered_baseline", 0.95),
+    ]
+    assert all(row["unmet_units"] >= 10 for row in report["policies"])
+    assert report["incumbent_decision"]["unmet_unit_rate"]["passed"] is False
+    paired = report["paired_weekly_differences"]
+    assert [(row["reference"], row["weeks"]) for row in paired] == [("comparator", 4), ("incumbent", 4)]
+    for row in paired:
+        reference = next(policy for policy in report["policies"] if policy["role"] == row["reference"])
+        total_cost_gap = report["policies"][0]["modeled_total_cost"] - reference["modeled_total_cost"]
+        assert row["cost_gbp"]["mean"] == pytest.approx(total_cost_gap / 4)
 
 
 @pytest.mark.parametrize(("candidate", "shortage_cost", "status", "improvement", "unmet_rate", "service_passed"), [

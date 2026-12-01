@@ -149,6 +149,20 @@ def read_weekly_availability(path: Path) -> pd.DataFrame:
     return frame
 
 
+def read_activity_dispositions(path: Path) -> pd.DataFrame:
+    """Read the buyer's decision for each zero-sales activity review."""
+    fields = ("sku", "as_of", "decision", "reason")
+    frame = read_csv_fields(path, fields, "Activity dispositions")
+    frame["as_of"] = _monday_dates(frame["as_of"]).dt.strftime("%Y-%m-%d")
+    frame["decision"] = frame["decision"].str.strip().str.lower()
+    frame["reason"] = frame["reason"].str.strip()
+    if frame["sku"].duplicated().any():
+        raise ValueError("Activity dispositions need one decision per SKU.")
+    if not frame["decision"].isin(("confirm_active", "keep_on_hold")).all() or frame["reason"].eq("").any():
+        raise ValueError("Activity dispositions require confirm_active or keep_on_hold and a nonblank reason.")
+    return frame
+
+
 def read_inventory(path: Path) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "as_of", "on_hand"), "Inventory")
     if frame["sku"].duplicated().any():
