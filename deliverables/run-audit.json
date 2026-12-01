@@ -22,6 +22,13 @@
     "modeled_skus": 240,
     "verified_unavailable_rows": 0,
     "quarantined_skus": 0,
+    "excluded_skus": 4435,
+    "exclusions_by_reason": {
+      "insufficient_positive_history": 1066,
+      "late_first_sale": 785,
+      "segment_cap": 2584
+    },
+    "skus_per_segment_cap": 80,
     "zero_sales_sku_weeks": 9615,
     "weeks_in_zero_run_at_least_four": 5259,
     "segment_counts": {
@@ -45,6 +52,11 @@
         "seasonal_naive": 94.73046875,
         "exponential_smoothing": 56.81837796141528,
         "gradient_boosting": 57.05212793678304
+      },
+      "benchmark": {
+        "model": "trailing_mean",
+        "wape": 0.6334688575477427,
+        "mae": 58.67109375
       }
     },
     "nominal_coverage": 0.9,
@@ -406,6 +418,8 @@
     "protection_weeks": 2,
     "baseline_lookback_weeks": 4,
     "service_quantile": 0.85,
+    "planning_policy": "forecast",
+    "planning_model": "exponential_smoothing",
     "holding_cost_per_unit_week": 0.08,
     "shortage_cost_per_unit": 1.5,
     "currency": "GBP",
@@ -476,5 +490,17 @@
         "buffered_baseline_total_cost": 121856.06
       }
     ]
+  },
+  "stock_inputs": {
+    "inventory_as_of": null,
+    "protection_end_exclusive": "2011-12-19",
+    "inventory_rows": 0,
+    "inbound_rows": 0,
+    "eligible_inbound_units": 0,
+    "inbound_units_after_protection": 0
+  },
+  "order_review": {
+    "zero_sales_weeks_threshold": 8,
+    "skus_requiring_review": 62
   }
 }

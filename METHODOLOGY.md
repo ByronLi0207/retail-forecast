@@ -35,7 +35,10 @@ training. The three disjoint segments use the initial window only.
 
 The default retains the highest-volume 80 high-volume items and uses equally
 spaced ranks along the training-volume distribution for the other two groups
-if there are more than 80 candidates. A deterministic SKU sort resolves ties.
+if there are more than 80 candidates. The same cap applies to a pilot unless
+`--skus-per-segment` is supplied. A deterministic SKU sort resolves ties. The
+batch writes exclusion reason, early sale-week count, and assigned segment when
+available to `cohort_exclusions.csv`.
 The panel then uses a common weekly grid with absent positive sales recorded
 as zero. `zero_sales_run_weeks` gives the trailing run length, including the
 current row. Two or more causes can coexist in a long zero-sales spell. The
@@ -53,10 +56,12 @@ weeks earlier with a trailing-four-week mean for insufficient seasonal history.
 Simple exponential smoothing uses a fixed smoothing weight of 0.30. The pooled
 histogram gradient booster estimates a nonnegative Poisson mean from recent
 lags, rolling summaries, and cyclical calendar position. The candidate with
-lowest weekly calibration WAPE is used for orders and the API. The held-out
+lowest weekly calibration WAPE is used for orders and the API by default. The held-out
 weeks are used for evaluation, with each observed week subsequently available
 to later origins. The trailing-four-week mean is scored on the same observations
-as a separate benchmark. It does not participate in the three-model selection.
+as a separate benchmark. Its WAPE and MAE are also evaluated in the same
+calibration window. The three-model selector stays fixed, and operators can
+configure the calibrated trailing mean as the plan's forecast instead.
 See the [rolling-origin and forecast accuracy methods in
 Forecasting: Principles and Practice](https://otexts.com/fpp3/toolbox.html)
 and the [scikit-learn estimator reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html).
@@ -129,11 +134,30 @@ Stockout rate is stockout SKU-weeks divided by all replay SKU-weeks. Unmet
 unit rate is unmet units divided by total observed sales replayed. The policy
 frontier flags any tested point with no other point having both less or equal
 holding cost and less or equal unmet units, with at least one strictly lower.
-The default Q85 is specified before looking at held-out results. The tested
-grid supports scenario comparisons. The audit also reports the lowest modeled
+Q85 is the configured default, and both method and quantile can be set for a
+run. Choose a proposed policy using an earlier run, fix its method, quantile
+and cost rules, then evaluate it on a later, previously unseen sales period
+before rollout. The tested grid supports scenario comparisons. The audit also reports the lowest modeled
 cost and the matched configured-quantile comparison when the shortage cost is
 halved or doubled, when ending on-hand is charged one additional holding week,
 and when opening on-hand is changed by plus or minus 20% and rerun. The
 terminal-cost scenario excludes inbound inventory. Lowest-cost ties preserve
 the reported policy order. A retailer can use its own costs, supplier
 constraints, and a fresh observation period to choose a policy.
+
+For the historical public benchmark, two additional 16-week test blocks
+precede the main evaluation and do not overlap each other. Each refits the
+cohort on its earlier training period and selects the candidate on its own
+calibration window. Both policy families use Q85 and the same simulation
+cost rates. WAPE differences pair identical SKU-weeks within each block and
+segment. The dates and results are retrospective and the SKU sets can differ
+between blocks. The [calendar comparison](deliverables/calendar-block-validation.json)
+can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
+
+For a dated inventory input, usable stock is recorded after receipts already
+due at the forecast Monday review. Outstanding receipts count as position
+only if their due Monday is strictly after review and before the end of the
+protection window. Later quantities remain visible in the plan and audit.
+Items with eight or more consecutive zero-sales weeks carry an activity and
+availability review flag. The raw order calculation and historical replay
+are retained for inspection.

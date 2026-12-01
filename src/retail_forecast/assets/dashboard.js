@@ -190,7 +190,13 @@ function matchesSnapshotTarget(item) {
 }
 
 function isSelectedPolicy(item) {
-  return item.policy === "forecast" && matchesSnapshotTarget(item);
+  return item.policy === (summary.planning_policy || "forecast") && matchesSnapshotTarget(item);
+}
+
+function policyLabel(item) {
+  if (!Number.isFinite(item.quantile)) return "Unbuffered four-week mean";
+  const method = item.policy === "forecast" ? "Forecast" : "Buffered";
+  return `${method} Q${format(item.quantile * 100)}`;
 }
 
 const select = $("sku-select");
@@ -232,15 +238,28 @@ function renderProduct() {
   write("product-id", `SKU ${product.sku}`);
   write("product-name", product.description || product.sku);
   write("product-segment", name(product.segment, segmentNames));
+  $("product-activity").hidden = !Number.isFinite(product.zero_sales_weeks);
+  const lastSale = product.last_sale_week ? `Last sale week ${date(product.last_sale_week)}` : "No recorded sale";
+  const inactive = format(product.zero_sales_weeks, integer);
+  write("product-activity", `${lastSale} | ${inactive} trailing zero-sales ${product.zero_sales_weeks === 1 ? "week" : "weeks"}`);
+  $("order-review").hidden = !product.review_required;
+  write("order-heading", product.review_required ? "Indicative order quantity" : "Suggested purchase order");
+  write("review-reason", product.review_reason || "Confirm the SKU is active and available before ordering.");
   write("point-value", `${format(product.point)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
   write("interval-value", `${format(product.lower)} to ${format(product.upper)} units`);
   for (const field of ["reorder_point", "target_stock"]) {
     write(field.replaceAll("_", "-"), format(product[field], integer));
   }
-  const source = product.inventory_source === "provided"
+  let source = product.inventory_source === "provided"
     ? "Snapshot inventory was supplied for this SKU. Trial balances are temporary."
     : "Snapshot inventory is assumed. Confirm balances before ordering.";
+  if (product.inventory_source === "provided" && product.inventory_as_of) {
+    source += ` Inventory as of ${date(product.inventory_as_of)}.`;
+  }
+  if (product.inventory_source === "provided" && product.inbound_after_protection > 0) {
+    source += ` Excludes ${format(product.inbound_after_protection, integer)} later inbound units.`;
+  }
   write("inventory-source", source);
   const history = product.history || [];
   write("history-range", history.length
@@ -272,19 +291,37 @@ function renderPolicies() {
   const table = $("policy-table");
   policies.forEach(item => {
     const selected = isSelectedPolicy(item);
-    const label = selected ? "Forecast policy (snapshot)" : policyNames[item.policy];
+    const label = selected ? `${policyNames[item.policy]} (snapshot)` : policyNames[item.policy];
     row(table, [
       label, format(item.quantile, percent), format(item.stockout_rate, percent),
       format(item.lost_unit_rate, percent), format(item.holding_cost, currency), format(item.total_cost, currency)
     ], selected);
   });
   $("buffered-legend").hidden = !policies.some(item => item.policy === "buffered_baseline");
-  const baseline = policies.find(item => item.policy === "baseline");
-  const buffered = policies.find(item => item.policy === "buffered_baseline" && matchesSnapshotTarget(item));
+  const costed = policies.filter(item => Number.isFinite(item.total_cost));
+  const cheapest = costed.reduce((best, item) => best && best.total_cost <= item.total_cost ? best : item, null);
   const chosen = policies.find(isSelectedPolicy);
-  if (chosen) {
+  const forecast90 = policies.find(item => item.policy === "forecast" && item.quantile === 0.90);
+  for (const [heading, item] of [["Cheapest tested", cheapest], ["Configured policy", chosen], ["Forecast Q90", forecast90]]) {
+    if (!item) continue;
+    const card = document.createElement("div");
+    card.className = "panel";
+    for (const [tag, text] of [
+      ["dt", heading], ["dd", format(item.total_cost, currency)],
+      ["dd", `${policyLabel(item)} | ${format(item.lost_unit_rate, percent)} unmet units`]
+    ]) {
+      const field = document.createElement(tag);
+      field.textContent = text;
+      card.append(field);
+    }
+    $("policy-decisions").append(card);
+  }
+  const baseline = policies.find(item => item.policy === "baseline");
+  const forecast = policies.find(item => item.policy === "forecast" && matchesSnapshotTarget(item));
+  const buffered = policies.find(item => item.policy === "buffered_baseline" && matchesSnapshotTarget(item));
+  if (forecast) {
     const outcome = item => `${format(item.holding_cost, currency)} holding cost and ${format(item.lost_unit_rate, percent)} unfilled demand`;
-    const comparison = [`At the snapshot's ${format(chosen.quantile, percent)} protection target, the forecast policy yields ${outcome(chosen)}.`];
+    const comparison = [`At the snapshot's ${format(forecast.quantile, percent)} protection target, the forecast policy yields ${outcome(forecast)}.`];
     if (buffered) comparison.push(`At the same target, the buffered baseline yields ${outcome(buffered)}.`);
     if (baseline) comparison.push(`The unbuffered baseline yields ${outcome(baseline)}.`);
     write("policy-highlight", comparison.join(" "));
@@ -300,18 +337,24 @@ function renderMetrics() {
     row(table, [
       name(item.model, modelNames), format(item.n, integer), format(item.wape, percent),
       format(item.mase, decimal), format(item.coverage, percent),
-      format(item.mean_width)
+      format(item.above_upper, percent), format(item.n_intervals, integer), format(item.mean_width)
     ], item.model === summary.model);
   }
 }
 
 write("forecast-week", date(summary.forecast_week));
-write("sku-count", format(summary.training_skus ?? skus.length, integer));
+const modeled = format(summary.training_skus ?? skus.length, integer);
+write("sku-count", Number.isFinite(summary.clean_skus) ? `${modeled} of ${format(summary.clean_skus, integer)} cleaned` : modeled);
 $("missing-data").hidden = Boolean(skus.length);
 if (skus.length) {
   $("planning").hidden = false;
-  const model = name(summary.model, modelNames);
-  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.`);
+  const model = name(summary.planning_model || summary.model, modelNames);
+  const flagged = Number.isFinite(summary.review_skus) ? ` ${format(summary.review_skus, integer)} SKUs flagged for review.` : "";
+  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}`);
+  const protection = summary.lead_weeks + summary.review_weeks;
+  write("inbound-rule", Number.isFinite(protection)
+    ? `Count only inbound due within ${protection} weeks.`
+    : "Count only inbound due within the protection window.");
   search.addEventListener("input", filterCatalog);
   select.addEventListener("change", renderProduct);
   for (const input of inventoryFields) input.addEventListener("input", updateOrder);
@@ -328,7 +371,7 @@ if (policies.length) {
 if (metrics.length) {
   $("evaluation").hidden = false;
   write("evaluation-period", `Rolling backtest. ${period}`);
-  write("metric-note", `WAPE and MASE measure point error (lower is better). Coverage is the observed share inside the nominal ${format(summary.interval_level, percent)} intervals. Mean interval width is in units.`);
+  write("metric-note", `WAPE is total absolute error divided by total observed units. MASE scales absolute error by each SKU's historical naive error. Coverage and upper misses use SKU-weeks with valid ${format(summary.interval_level, percent)} interval bounds. Mean interval width is in units.`);
   const dropdown = $("evaluation-segment");
   for (const segment of new Set(metrics.map(item => item.segment))) {
     dropdown.append(new Option(name(segment, segmentNames), segment));

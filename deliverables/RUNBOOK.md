@@ -21,7 +21,7 @@ uv run --locked retail-forecast run \
 
 The four-SKU example is synthetic. Replace its path with a private CSV for a pilot. Use exactly `sku,week,units`. A SKU starts with a letter or digit and may contain up to 40 ASCII letters, digits, dots, underscores or hyphens in total. Codes are normalized to uppercase. Each week must be a Monday in `YYYY-MM-DD`, and units are nonnegative whole counts of at most nine digits. Include a row for every SKU on every consecutive Monday and write explicit zeros. Always end with the last fully observed week. The next Monday is the forecast date.
 
-Default settings require at least 48 full weeks, including 16 before calibration, 16 for calibration and 16 for the test. Shorter pilots can change both evaluation windows with `--calibration-weeks` and `--test-weeks`. SKU selection uses the initial training weeks. A SKU needs sales in the first eight training weeks and at least six positive training weeks. Check the retained cohort in `purchase_plan.csv`. For more history and steadier annual comparisons, supply at least 52 weeks before calibration and test.
+Default settings require at least 48 full weeks, including 16 before calibration, 16 for calibration and 16 for the test. Both evaluation windows have a four-week minimum. Calibration must also cover lead time plus one review week, so a four-week lead needs at least five calibration weeks. SKU selection requires at least one sale in the first eight training weeks and at least six positive training weeks. By default the pilot retains up to 80 eligible SKUs per segment. Set `--skus-per-segment` to change the cap. Check the retained cohort in `purchase_plan.csv` and every excluded SKU with its reason in `cohort_exclusions.csv`. For steadier annual comparisons, supply at least 52 weeks before calibration and test.
 
 The pilot reads the CSV without contacting UCI and includes its checksum in the audit. Use a separate output directory for each private scenario and keep it out of published demo assets.
 
@@ -38,14 +38,15 @@ uv run --locked retail-forecast run \
   --shortage-cost 1.50
 ```
 
-Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. These values change the replay cost totals. `--service-quantile` selects the purchase plan policy. Each run evaluates the plain four-week mean and all six quantiles for both forecast methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
+Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. `--service-quantile` sets the plan's quantile. `--planning-method buffered-mean` uses calibrated trailing-four-week forecasts for the plan and its SKU endpoints. The default `forecast` method uses the candidate selected on calibration WAPE. Each run evaluates the plain four-week mean and all six quantiles for both methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
 
 ## Review and export
 
 | File in `build/` | What to check |
 | --- | --- |
 | `index.html` | Open in a browser for model comparisons, the holding cost versus lost-units frontier, dated SKU history, and order recommendations. |
-| `purchase_plan.csv` | Check `inventory_source`, `on_hand`, `on_order`, `target_stock`, and `order_quantity` for each SKU before using the quantity. |
+| `purchase_plan.csv` | Check the planning method, inventory date and source, eligible inbound, last sale week, `review_required`, and the indicative order quantity. |
+| `cohort_exclusions.csv` | Check each excluded SKU and its reason. Reasons cover too few positive training weeks, first sales after the early training window, the segment cap and confirmed unavailability. |
 | `policy_frontier.csv` | Compare the plain four-week mean with its six buffered quantiles and the selected forecasting model's six buffered quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
 | `metrics.csv` | Compare MASE, WAPE, and realized prediction interval coverage by model and demand segment. A blank metric indicates an undefined denominator. |
 | `forecasts.csv` | Inspect the next-week point estimate and 90% prediction interval for each model. Protection quantiles for the selected model cover supplier lead time plus one review week. |
@@ -59,15 +60,20 @@ Start the frontier review with both lost-unit rate and holding cost. The lost-un
 
 ## Supply inventory and availability inputs
 
-For an inventory scenario, use a CSV with exactly `sku,on_hand,on_order`. Use a unique modeled SKU per row and nonnegative whole quantities with up to nine digits. Record on-hand units available at the Monday review and outstanding units expected in the ordering pipeline. Match the inventory date to the forecast origin printed by the run. A row in the file is labeled `provided`. For each omitted SKU, the demo assumes on-hand stock equal to the prior four weeks' average observed sales rounded up, with zero on order. Such rows are labeled `assumed`.
+Supply `--inventory` with exactly `sku,as_of,on_hand`. Each modeled SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply `--inbound` with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Quantities are nonnegative whole units of up to nine digits. The batch rejects undated stock and receipts due on or before review. Its error identifies the first inventory codes outside the modeled cohort and why they were excluded.
+
+Only inbound due after review and before the protection window ends reduces the suggested order. The plan exposes later receipts in `inbound_after_protection`. Receipts require a dated stock row for the same SKU. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound.
 
 ```bash
 uv run --locked retail-forecast run \
+  --weekly-sales examples/weekly_sales.csv \
   --output build-inventory \
-  --inventory inputs/inventory.csv
+  --inventory examples/inventory.csv \
+  --inbound examples/inbound.csv \
+  --planning-method buffered-mean --service-quantile 0.90
 ```
 
-For the weekly order-up-to policy, the reorder threshold and target stock have the same value. Order when inventory position falls below the target. The recommended quantity is `max(0, target_stock - on_hand - on_order)`. Confirm supplier lead times, pending arrivals, and any pack-size or minimum-quantity constraints with the buying team before converting the resulting CSV into purchase orders.
+For that example, the review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the protection cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. If `review_required` is true, confirm item activity and availability before ordering. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week. Confirm supplier lead times, arrivals, pack sizes and minimums before placing orders.
 
 The source records observed transactions. A zero-sales week has unknown availability unless it is independently verified. Enter confirmed unavailable SKU-weeks in a separate CSV with exactly `sku,week`. Week values are Mondays in `YYYY-MM-DD` format. The run quarantines a selected SKU if any of its modeled weeks is listed. Check `preparation.quarantined_skus` in the audit and compare scenarios with the same cohort.
 
@@ -97,7 +103,7 @@ curl -fsS "http://127.0.0.1:8000/v1/skus/$sku?on_hand=24&on_order=12"
 
 The API reloads a successfully replaced snapshot at the same path. Start it with a different path to serve a separate scenario. The static dashboard opens directly from `build/index.html`. The published-demo entry point is `docs/index.html` and can be hosted on GitHub Pages as static content.
 
-In the dashboard, enter on-hand and inbound counts to try an order and use **Reset to snapshot** to restore the saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts.
+In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts. It retains the sales activity and review fields when inventory counts are overridden.
 
 ## Run the same snapshot in Docker
 
@@ -107,6 +113,7 @@ Build the image and mount separate host directories for results and the verified
 mkdir -p build .cache/data
 docker build -t retail-forecast .
 docker run --rm \
+  --user "$(id -u):$(id -g)" \
   -v "$PWD/build:/app/build" \
   -v "$PWD/.cache/data:/app/.cache/data" \
   retail-forecast run
@@ -120,7 +127,7 @@ docker run --rm -p 127.0.0.1:8000:8000 \
   retail-forecast serve --host 0.0.0.0
 ```
 
-On systems where the mounted directories require your host identity, add `-u "$(id -u):$(id -g)"` to the `docker run` arguments. Use the health and SKU checks above against the container.
+The batch uses the host UID and GID so it can write to host-owned Linux mounts. The service opens the finished snapshot read-only. Use the health and SKU checks above against the container.
 
 ## Recover a failed run
 
@@ -128,4 +135,4 @@ On systems where the mounted directories require your host identity, add `-u "$(
 - For an inventory upload error, check the header, SKU membership in the modeled catalog, duplicate rows, and whole-unit quantities. For availability input, check the Monday date labels.
 - Release artifacts are written as a complete generation under `build/.runs/`. The atomic `build/current` symlink switches readers to the new run after generation finishes. Familiar paths such as `build/index.html` follow that pointer. Use a macOS or Linux output filesystem that supports symbolic links.
 - When copying several outputs together while the batch may run again, resolve `build/current` once and read each file from that specific run directory. Previous runs are kept for inspection and can be removed once readers have finished with them. A failed rerun leaves the active generation in place.
-- Run `uv run --locked pytest -q` to check the local installation. After rebuilding the default public demo, run `uv run --locked python scripts/check_outputs.py build --compare-release` to compare its metrics, replay and embedded dashboard data with this release.
+- Run `uv run --locked pytest -q` to check the local installation. After rebuilding the default public demo, run `uv run --locked python scripts/check_outputs.py build --compare-release` to compare its metrics, replay, audit JSON, PDF text and embedded dashboard data with this release.

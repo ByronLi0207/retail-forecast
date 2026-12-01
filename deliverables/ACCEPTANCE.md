@@ -5,7 +5,7 @@ Review the release from a clean checkout and record the commit, completed run da
 | Delivery item | Acceptance check | Evidence |
 | --- | --- | --- |
 | Reproducible CPU batch | Install with `uv sync --locked`. Run `uv run --locked retail-forecast run` using the public source. Confirm successful exit and the files listed in the analyst runbook. | CLI output and `build/run_audit.json` |
-| Retailer pilot | Run the synthetic weekly CSV example with its own output directory. Verify the forecast uses the next Monday, and that a missing or extra CSV field is rejected. | Example CSV, pilot snapshot and input validation tests |
+| Retailer pilot | Run the dated synthetic example from the runbook. Verify its next-Monday forecast, configured buffered-mean plan, and audit of any SKUs excluded by eligibility, availability or the segment cap. | Example CSVs, cohort exclusions and pilot tests |
 | Audited sales panel | Confirm that the audit records cancellation and return filtering, invalid-price rejection, full week boundaries, and selected SKU counts. Inspect `sku`, `week`, and `units` in Parquet. | `build/run_audit.json`, `build/weekly_sales.parquet` |
 | Availability screening | Run with a confirmed unavailable Monday for a modeled SKU. Verify that the SKU is absent from the new catalog and that `quarantined_skus` increases. | Scenario audit and `purchase_plan.csv` |
 | Forecast benchmark | Verify seasonal naive, exponential smoothing, and gradient boosting rows. Inspect WAPE and MASE for the full sample and each demand segment. Check that model selection ends before the rolling test begins. | `build/metrics.csv`, `build/backtest.parquet`, `build/run_audit.json` |
@@ -15,6 +15,7 @@ Review the release from a clean checkout and record the commit, completed run da
 | FastAPI | Start `retail-forecast serve`. Check `/healthz` and `/v1/skus`, then retrieve one SKU forecast and reproduce an inventory override using both query counts. | Route responses and API tests |
 | Container recipe | Build the included `Dockerfile` and serve a generated snapshot. Query the container's `/healthz` and compare one SKU response with the locally served snapshot. | Container build output and route responses |
 | Static dashboard | Open `build/index.html`, filter by segment, search for a SKU, and verify that editing stock counts recalculates the order and reset restores the saved order. Serve `docs/` statically and confirm that its dashboard works without fetching data from an API. | Generated HTML, Chromium smoke test and checked-in demo page |
+| Buyer review | Open a flagged product and confirm its last sales week is visible. Try a stock override and check that the review flag remains. Verify the dated example counts the January 6 receipt and reports the January 13 receipt outside protection. | Purchase plan, SKU endpoint, buyer dashboard and dated pilot |
 | Client handover | Confirm that the executive summary has two pages and shows measured replay results and assumptions. Confirm that an analyst can rerun a scenario and locate its outputs using the runbook. | `build/executive-summary.pdf`, `deliverables/RUNBOOK.md` |
 | Tests and workflow | Run `uv run --locked pytest -q`. Check that `.github/workflows/ci.yml` defines the Linux test job. Record the GitHub job result when the repository is hosted. | Terminal output and CI workflow |
 

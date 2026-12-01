@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Review round 2
+
+- Added dated inventory and receipt-week inputs, protection-window filtering, and activity review flags across purchase plans, the API, and the dashboard.
+- Added a configurable buffered-mean purchase plan and a matching calibration benchmark, plus two earlier retrospective calendar checks.
+- Exported cohort exclusions and rejected invalid calendar, policy, and cost settings before downloading the dataset.
+- Highlighted the configured plan, cheapest tested alternative, and Forecast Q90 in buyer views. Added interval widths, valid-bound counts, and upper-tail misses.
+- Limited the Docker context to build inputs and added writable bind-mount, regenerated dashboard, audit JSON, and PDF checks.
+
+### Review round 1
+
 - Added an offline retailer CSV pilot, a synthetic example, and strict field-count and calendar validation.
 - Added a trailing-four-week forecast benchmark and a matched safety-buffer replay across the six quantiles.
 - Added sensitivity checks for shortage costs, terminal on-hand charges, and opening stock.

@@ -16,7 +16,10 @@ def sample_run(history, actual, quantiles, *, forecast_horizon=None, buffered_qu
     for quantile, target in (quantiles if buffered_quantiles is None else buffered_quantiles).items():
         buffered[f"protection_q{quantile}"] = target
     backtest = pd.concat([backtest, buffered], ignore_index=True)
-    current = pd.DataFrame([{**forecasts, "week": weeks[-1]}])
+    current = pd.concat([
+        pd.DataFrame([{**forecasts, "week": weeks[-1]}]),
+        buffered.drop(columns="actual").tail(1).assign(week=weeks[-1]),
+    ], ignore_index=True)
     horizon = options.get("lead_weeks", 1) + 1 if forecast_horizon is None else forecast_horizon
     forecast = SimpleNamespace(
         backtest=backtest, current=current, model="gradient_boosting", diagnostics={"protection_weeks": horizon}
@@ -127,3 +130,31 @@ def test_cost_sensitivity_reprices_scenarios_and_replays_opening_changes():
         assert row["lowest_total_cost"] == pytest.approx(forecast_cost)
     assert result.settings["opening_on_hand_units"] == 8
     assert len(result.policies) == 13
+
+
+
+def test_buffered_planning_uses_its_own_current_quantile_and_keeps_the_replay():
+    forecast_grid = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
+    buffered_grid = {50: 10, 65: 11, 75: 12, 85: 13, 90: 14, 95: 15}
+    provided = pd.DataFrame({"sku": ["A"], "on_hand": [3], "on_order": [4]})
+    options = {"buffered_quantiles": buffered_grid, "inventory": provided, "service_quantile": 0.90}
+    default = sample_run([4, 4, 4, 4], [7, 9, 2], forecast_grid, **options)
+    buffered = sample_run(
+        [4, 4, 4, 4], [7, 9, 2], forecast_grid, planning_policy="buffered_baseline", **options
+    )
+    assert default.recommendations.iloc[0].target_stock == 12
+    assert default.settings["planning_policy"] == "forecast"
+    assert default.settings["planning_model"] == "gradient_boosting"
+    recommendation = buffered.recommendations.iloc[0]
+    assert recommendation.target_stock == 14
+    assert recommendation.order_quantity == 7
+    assert buffered.settings["planning_policy"] == "buffered_baseline"
+    assert buffered.settings["planning_model"] == "trailing_mean"
+    assert buffered.settings["service_quantile"] == 0.90
+    pd.testing.assert_frame_equal(default.policies, buffered.policies)
+
+
+def test_unbuffered_policy_is_unavailable_for_purchase_planning():
+    quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
+    with pytest.raises(ValueError, match="planning_policy"):
+        sample_run([4, 4, 4, 4], [7, 9, 2], quantiles, planning_policy="baseline")

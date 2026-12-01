@@ -24,6 +24,7 @@ class SnapshotMetadata(BaseModel):
     lead_weeks: int
     review_weeks: int
     service_quantile: float
+    planning_policy: str = "forecast"
 
 
 class Plan(Product):
@@ -44,6 +45,13 @@ class Plan(Product):
     on_order: int
     order_quantity: int
     inventory_source: str
+    planning_policy: str = "forecast"
+    inventory_as_of: Optional[str] = None
+    inbound_after_protection: Optional[int] = 0
+    last_sale_week: Optional[str] = None
+    zero_sales_weeks: Optional[int] = None
+    review_required: Optional[bool] = None
+    review_reason: Optional[str] = None
 
 
 def create_app(snapshot_path: Path) -> FastAPI:
@@ -95,8 +103,8 @@ def create_app(snapshot_path: Path) -> FastAPI:
     @app.get("/v1/skus/{sku}", response_model=Plan)
     def get_sku(
         sku: str,
-        on_hand: Optional[int] = Query(None, ge=0, le=999_999_999, description="Current usable units."),
-        on_order: Optional[int] = Query(None, ge=0, le=999_999_999, description="Eligible inbound units."),
+        on_hand: Optional[int] = Query(None, ge=0, le=999_999_999, description="Usable units at the forecast Monday review."),
+        on_order: Optional[int] = Query(None, ge=0, le=999_999_999, description="Units due after the review and within protection."),
     ):
         _, products = snapshot()
         product = products.get(sku.strip().upper())
@@ -111,6 +119,8 @@ def create_app(snapshot_path: Path) -> FastAPI:
                 on_order=on_order,
                 order_quantity=order_quantity(product.target_stock, on_hand, on_order),
                 inventory_source="provided",
+                inventory_as_of=product.forecast_week,
+                inbound_after_protection=None,
             )
         return result
 

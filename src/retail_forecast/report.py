@@ -23,6 +23,7 @@ MODEL_NAMES = {
     "seasonal_naive": "Seasonal naive",
     "exponential_smoothing": "Exponential smoothing",
     "gradient_boosting": "Gradient boosting",
+    "trailing_mean": "Trailing four-week mean",
 }
 SEGMENT_NAMES = {
     "all": "All modeled SKUs",
@@ -75,6 +76,17 @@ def _number(value):
     return "-" if value is None else f"{value:,.2f}"
 
 
+def _whole(value):
+    return "-" if value is None else f"{value:,}"
+
+
+def _policy_name(row):
+    if row["policy"] == "baseline":
+        return "Unbuffered mean"
+    method = "Forecast" if row["policy"] == "forecast" else "Buffered"
+    return f"{method} Q{100 * row['quantile']:g}"
+
+
 def _delta(value, absolute="", decimals=1):
     if abs(value) < 0.5 * 10**-decimals:
         return f"{0:.{decimals}f}{absolute}"
@@ -92,7 +104,7 @@ def _cards(pdf, cards):
         _line(pdf, x + 11, 612, detail, 8, color=MUTED)
 
 
-def _tradeoff(pdf, policies, quantile, alternative):
+def _tradeoff(pdf, policies, highlighted):
     x0, y0, width, height = LEFT + 55, 190, WIDTH - 74, 112
     _line(pdf, LEFT, 326, "Holding cost vs. unmet units", 12, bold=True)
     if any(row["lost_unit_rate"] is None for row in policies):
@@ -123,16 +135,15 @@ def _tradeoff(pdf, policies, quantile, alternative):
         cx, cy = x(row["holding_cost"]), y(row["lost_unit_rate"])
         baseline = row["policy"] == "baseline"
         buffered = row["policy"] == "buffered_baseline"
-        focused = row["policy"] == "forecast" and row["quantile"] in {quantile, alternative}
+        focused = any(row is choice for choice in highlighted)
         pdf.setFillColor(ORANGE if baseline else BLUE if buffered else ACCENT)
-        if baseline:
+        if baseline or buffered:
             pdf.rect(cx - 3, cy - 3, 6, 6, stroke=0, fill=1)
         else:
-            pdf.circle(cx, cy, 4.7 if focused else 3.1, stroke=0, fill=1)
-        if focused or baseline:
-            label = f"Q{round(100 * row['quantile'])}" if focused else "Mean"
-            shift = -10 if focused and row["quantile"] == alternative else 6
-            _line(pdf, cx + 6, cy + shift, label, 8, bold=True, color=MUTED)
+            pdf.circle(cx, cy, 3.1, stroke=0, fill=1)
+        if focused:
+            pdf.setStrokeColor(INK)
+            pdf.circle(cx, cy, 5.2, stroke=1, fill=0)
     for fraction in (0, 0.5, 1):
         dollars = low_x + span_x * fraction
         pdf.setStrokeColor(RULE)
@@ -151,66 +162,66 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     metrics = payload["metrics"]
     policies = payload["policies"]
     baseline = next(row for row in policies if row["policy"] == "baseline")
+    planning_policy = summary.get("planning_policy", "forecast")
     chosen = next(
-        row for row in policies if row["policy"] == "forecast" and row["quantile"] == summary["service_quantile"]
+        row for row in policies if row["policy"] == planning_policy and row["quantile"] == summary["service_quantile"]
     )
-    current = next(row for row in metrics if row["model"] == summary["model"] and row["segment"] == "all")
+    cheapest = min(policies, key=lambda row: row["total_cost"])
+    forecast90 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.90)
     bench = next(row for row in metrics if row["model"] == "trailing_mean" and row["segment"] == "all")
-    quantile = round(chosen["quantile"] * 100)
-    alternative = 0.85 if quantile == 90 else 0.90
-    alternatives = {row["quantile"]: row for row in policies if row["policy"] == "forecast"}
-    alternative_row = alternatives[alternative]
-    buffered = next(
-        row for row in policies if row["policy"] == "buffered_baseline" and row["quantile"] == chosen["quantile"]
+    quantile = chosen["quantile"] * 100
+    protection = summary["lead_weeks"] + summary["review_weeks"]
+    public_source = summary.get("dataset_url") == "https://doi.org/10.24432/C5CG6D" or (
+        "dataset_url" not in summary and summary["dataset"] in {"Online Retail II", "UCI Online Retail II"}
     )
-    public_source = bool(summary["dataset_url"])
     source = "UCI Online Retail II  |  Chen (2012)  |  CC BY 4.0" if public_source else summary["dataset"]
-    cost_delta = chosen["total_cost"] - buffered["total_cost"]
-    combined_delta = chosen["total_cost"] - baseline["total_cost"]
-    rate_change = (
-        f"{_delta(100 * (chosen['lost_unit_rate'] - buffered['lost_unit_rate']), ' pp')} vs. buffered mean"
-        if chosen["lost_unit_rate"] is not None else "No observed sales units"
-    )
 
     pdf = canvas.Canvas(str(path), pagesize=letter, invariant=1)
     pdf.setTitle("Retail Forecast | Executive Summary")
     pdf.setAuthor("{{AUTHOR}}")
     dates = f"{summary['test_start']} to {summary['test_end']} (week starts)"
-    _header(pdf, 1, "Replenishment results", f"{summary['training_skus']} SKUs  |  Rolling replay  |  {dates}", source)
+    cohort = f"{summary['training_skus']:,} modeled SKUs"
+    if summary.get("clean_skus") is not None:
+        cohort = f"{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs"
+    _header(pdf, 1, "Replenishment results", f"{cohort}  |  Rolling replay  |  {dates}", source)
+    decisions = (
+        ("CHEAPEST TESTED", cheapest),
+        ("CONFIGURED POLICY", chosen),
+        ("FORECAST Q90", forecast90),
+    )
     _cards(
         pdf,
         [
-            ("MATCHED COST CHANGE", f"{_delta(cost_delta, decimals=0)} GBP", "Forecast minus buffered mean"),
-            ("UNMET UNIT RATE", _pct(chosen["lost_unit_rate"]), rate_change),
-            ("WEEKLY INTERVAL COVERAGE", _pct(current["coverage"]), "90% nominal; held-out weeks"),
-        ],
+            (role, _money(row["total_cost"]), f"{_policy_name(row)}  |  {_pct(row['lost_unit_rate'])} unmet")
+            for role, row in decisions
+        ]
     )
 
     _line(pdf, LEFT, 581, "Decision for the buying team", 12, bold=True)
     _paragraph(
         pdf,
         570,
-        f"The selected Q{quantile} targets {summary['lead_weeks'] + summary['review_weeks']} weeks of sales. "
-        f"Both Q{quantile} policies share the same calibration rules, sales and opening stock. "
-        "The alternate quantile changes how much stock the forecast policy carries.",
+        f"{_policy_name(chosen)} is configured for the purchase plan and targets {protection} weeks of sales. "
+        f"{_policy_name(cheapest)} has the lowest tested total cost under the stated assumptions. "
+        "All policies replay the same recorded sales and opening stock.",
     )
 
-    _line(pdf, LEFT, 518, "Matched replay comparison", 12, bold=True)
+    _line(pdf, LEFT, 518, "Policy replay comparison", 12, bold=True)
     columns = (
-        ("Four-week mean", 236, baseline),
-        (f"Buffered Q{quantile}", 325, buffered),
-        (f"Forecast Q{quantile}", 422, chosen),
-        (f"Forecast Q{round(100 * alternative)}", WIDTH, alternative_row),
+        ("Unbuffered mean", 236, baseline),
+        ("Cheapest tested", 325, cheapest),
+        ("Configured", 422, chosen),
+        ("Forecast Q90", WIDTH, forecast90),
     )
     for label, offset, _ in columns:
         _line(pdf, LEFT + offset, 496, label, 9, bold=True, right=True)
     comparisons = (
         ("SKU-weeks with a stockout", "stockout_rate", _pct),
-        ("Unmet sales units", "lost_units", lambda value: f"{value:,}"),
+        ("Unmet sales units", "lost_units", _whole),
         ("Holding cost", "holding_cost", _money),
         ("Shortage cost", "shortage_cost", _money),
         ("Total modeled cost", "total_cost", _money),
-        ("Ending on-hand units", "ending_on_hand_units", lambda value: f"{value:,}"),
+        ("Ending on-hand units", "ending_on_hand_units", _whole),
     )
     for index, (title, key, formatter) in enumerate(comparisons):
         y = 473 - 26 * index
@@ -218,50 +229,63 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         _line(pdf, LEFT, y, title, 10, bold=key == "total_cost")
         for _, offset, row in columns:
             _line(pdf, LEFT + offset, y, formatter(row[key]), 10, right=True)
-    _tradeoff(pdf, policies, chosen["quantile"], alternative)
+    _tradeoff(pdf, policies, (chosen, cheapest, forecast90))
     _paragraph(
         pdf, 148,
         f"Assumed rates are GBP {summary['holding_cost']:.2f} per unit-week held and GBP "
         f"{summary['shortage_cost']:.2f} per unmet unit. Modeled costs exclude procurement, ordering, "
-        "and end-of-window liquidation. The line connects undominated tested settings.",
+        "and end-of-window liquidation. The line connects undominated settings. Rings identify the policies in the cards.",
         size=10,
     )
-    _paragraph(
-        pdf, 93,
-        f"Forecast Q{quantile} changes modeled cost by {_delta(combined_delta, decimals=0)} GBP versus the unbuffered mean. "
-        "That comparison combines a forecast change and a safety buffer change.",
-        size=9.5,
-    )
+    matched = {
+        row["policy"]: row for row in policies if row["quantile"] == chosen["quantile"]
+    }
+    if "forecast" in matched and "buffered_baseline" in matched:
+        delta = matched["forecast"]["total_cost"] - matched["buffered_baseline"]["total_cost"]
+        _paragraph(
+            pdf, 93,
+            f"At Q{quantile:g}, forecast cost minus buffered mean cost is {_delta(delta, decimals=0)} GBP. "
+            "Both policies use the same calibration rules and protection window.",
+            size=9.5,
+        )
     pdf.showPage()
 
     focus = MODEL_NAMES.get(summary["model"], summary["model"])
     _header(pdf, 2, "Forecast reliability", f"{focus}  |  Selected using the earlier calibration period", source)
     _line(pdf, LEFT, 650, "Weekly sales, by demand segment", 12, bold=True)
-    labels = (("SKU-weeks", 241), ("WAPE", 315), ("MASE", 386), ("Coverage", 457), ("Width (units)", 522))
+    labels = (
+        ("SKU-weeks", 172), ("WAPE", 222), ("MASE", 271), ("Coverage", 327),
+        ("Upper misses", 390), ("Valid bounds", 457), ("Width (units)", 522),
+    )
     for label, offset in labels:
         _line(pdf, LEFT + offset, 625, label, 8.5, bold=True, right=True)
     for index, row in enumerate(row for row in metrics if row["model"] == summary["model"]):
         y = 600 - 25 * index
         _rule(pdf, y + 13)
         _line(pdf, LEFT, y, SEGMENT_NAMES[row["segment"]], 10, bold=row["segment"] == "all")
-        values = (f"{row['n']:,}", _pct(row["wape"]), _number(row["mase"]), _pct(row["coverage"]), _number(row["mean_width"]))
+        values = (
+            _whole(row["n"]), _pct(row["wape"]), _number(row["mase"]), _pct(row["coverage"]),
+            _pct(row.get("above_upper")), _whole(row.get("n_intervals")), _number(row["mean_width"]),
+        )
         for value, (_, offset) in zip(values, labels):
             _line(pdf, LEFT + offset, y, value, 9.5, right=True)
     _paragraph(
         pdf, 493,
-        "Coverage is the proportion of held-out sales values inside the 90% weekly interval. Width is the "
-        "average span in units. WAPE weights absolute errors by sales volume and MASE scales errors using "
-        f"each item's earlier week-to-week variability. The four-week mean scored {_pct(bench['wape'])} WAPE.",
+        "WAPE is total absolute error divided by total observed units. MASE scales errors using each SKU's "
+        f"historical naive error. Coverage and above-upper misses use the SKU-weeks with valid "
+        f"{summary['interval_level']:.0%} bounds. Mean width is in units. The four-week mean scored {_pct(bench['wape'])} WAPE.",
     )
+    protection_key = ("buffered_baseline_quantile_metrics" if planning_policy == "buffered_baseline"
+                      else "protection_quantile_metrics")
     policy_coverage = next(
-        (row for row in payload["calibration"]["protection_quantile_metrics"]
+        (row for row in payload.get("calibration", {}).get(protection_key, ())
          if row["segment"] == "all" and row["quantile"] == chosen["quantile"]),
         None,
     )
     if policy_coverage:
         _paragraph(
             pdf, 433,
-            f"The {summary['lead_weeks'] + summary['review_weeks']}-week Q{quantile} target covered "
+            f"The configured {protection}-week {_policy_name(chosen)} target covered "
             f"{_pct(policy_coverage['coverage'])} of {policy_coverage['n']:,} settled held-out outcomes. "
             "This diagnostic measures cumulative sales relative to the target.",
         )
@@ -272,11 +296,14 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         f"The pipeline retains {audit['clean_sales_rows']:,} positive merchandise sale lines "
         if public_source else f"The input contains {audit['weekly_csv_rows']:,} weekly sales rows "
     )
+    review = summary.get("review_skus", 0)
+    review_weeks = summary.get("review_zero_weeks", 8)
     items = [
-        ("Data and availability", data_note + f"and covers {audit['full_weeks']} full weeks. Missing availability records "
-         "leave stockouts and unmet historical demand unobserved. Four-week zero-sales runs are indicators for follow-up."),
-        ("Ordering inputs", "Supply actual on-hand and eligible inbound units, check supplier lead time and case packs, "
-         "and approve suggestions in the buying workflow. The sample snapshot assumes on-hand from recent sales."),
+        ("Data and availability", data_note + f"and covers {audit['full_weeks']} full weeks. Missing availability "
+         "records leave stockouts and unmet historical demand unobserved."),
+        ("Manual review and ordering inputs", f"{review:,} SKU proposals require review for at least {review_weeks} trailing "
+         f"zero-sales weeks. Supply actual on-hand and inbound due within {protection} weeks. Confirm availability, "
+         "supplier timing and case packs before ordering."),
         ("Forecast monitoring", "Track weekly coverage and error by segment after launch. Shifts in promotions, the catalog "
          "or supplier timing can change intervals, stockout rates and the cost trade-off."),
     ]

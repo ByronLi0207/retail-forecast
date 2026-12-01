@@ -7,6 +7,7 @@ from uuid import uuid4
 
 ARTIFACTS = (
     "backtest.parquet",
+    "cohort_exclusions.csv",
     "executive-summary.pdf",
     "forecasts.csv",
     "index.html",
