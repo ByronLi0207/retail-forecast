@@ -99,7 +99,7 @@ The cleaner checks the sheet overlap, removes one identical copy of the overlapp
 
 ## Citation
 
-Cite **{{AUTHOR}} (2026), Retail Forecast, version 0.1.0** using [CITATION.cff](CITATION.cff). The release repository slug is `{{GITHUB_USER}}/upwork-forecast`. When using the demo data or results, also cite and attribute Chen (2012) as above.
+Cite **ByronLi0207 (2026), Retail Forecast, version 0.1.0** using [CITATION.cff](CITATION.cff). The release repository slug is `ByronLi0207/upwork-forecast`. When using the demo data or results, also cite and attribute Chen (2012) as above.
 
 ## Development note
 
