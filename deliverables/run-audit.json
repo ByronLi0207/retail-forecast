@@ -1,0 +1,248 @@
+{
+  "software_version": "0.1.0",
+  "dataset_url": "https://archive.ics.uci.edu/static/public/502/online%2Bretail%2Bii.zip",
+  "archive_sha256": "572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb",
+  "preparation": {
+    "raw_rows": 1067371,
+    "overlap_rows_removed": 22523,
+    "rows_after_sheet_overlap": 1044848,
+    "invalid_date": 0,
+    "cancellation_or_return": 22558,
+    "non_merchandise_code": 4769,
+    "invalid_quantity": 0,
+    "invalid_price": 2577,
+    "clean_sales_rows": 1014944,
+    "full_week_sales_rows": 983455,
+    "partial_week_sales_rows": 31489,
+    "first_full_week": "2009-12-07",
+    "last_full_week": "2011-11-28",
+    "selection_end": "2011-04-18",
+    "full_weeks": 104,
+    "clean_merchandise_skus": 4675,
+    "modeled_skus": 240,
+    "verified_unavailable_rows": 0,
+    "quarantined_skus": 0,
+    "zero_sales_sku_weeks": 9615,
+    "weeks_in_zero_run_at_least_four": 5259,
+    "segment_counts": {
+      "high_volume": 80,
+      "long_tail": 80,
+      "intermittent": 80
+    }
+  },
+  "forecast": {
+    "selection": {
+      "criterion": "calibration_wape",
+      "start": "2011-04-25",
+      "end": "2011-08-08",
+      "model": "exponential_smoothing",
+      "candidate_wape": {
+        "seasonal_naive": 1.0228001214656859,
+        "exponential_smoothing": 0.6134651780704801,
+        "gradient_boosting": 0.615988964834691
+      },
+      "candidate_mae": {
+        "seasonal_naive": 94.73046875,
+        "exponential_smoothing": 56.81837796141528,
+        "gradient_boosting": 57.05212793678304
+      }
+    },
+    "nominal_coverage": 0.9,
+    "calibration_weeks": 16,
+    "minimum_segment_residuals": 20,
+    "protection_weeks": 2,
+    "policy_quantiles": [
+      0.5,
+      0.65,
+      0.75,
+      0.85,
+      0.9,
+      0.95
+    ],
+    "protection_quantile_metrics": [
+      {
+        "segment": "all",
+        "quantile": 0.5,
+        "n": 3600,
+        "coverage": 0.6419444444444444,
+        "pinball_loss": 51.211549675572144
+      },
+      {
+        "segment": "all",
+        "quantile": 0.65,
+        "n": 3600,
+        "coverage": 0.6983333333333334,
+        "pinball_loss": 52.548978124423705
+      },
+      {
+        "segment": "all",
+        "quantile": 0.75,
+        "n": 3600,
+        "coverage": 0.7597222222222222,
+        "pinball_loss": 49.409152311089294
+      },
+      {
+        "segment": "all",
+        "quantile": 0.85,
+        "n": 3600,
+        "coverage": 0.8316666666666667,
+        "pinball_loss": 41.25151825805813
+      },
+      {
+        "segment": "all",
+        "quantile": 0.9,
+        "n": 3600,
+        "coverage": 0.8852777777777778,
+        "pinball_loss": 34.640363345222134
+      },
+      {
+        "segment": "all",
+        "quantile": 0.95,
+        "n": 3600,
+        "coverage": 0.9452777777777778,
+        "pinball_loss": 25.93812619192017
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.5033333333333333,
+        "pinball_loss": 136.4899087148105
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.6266666666666667,
+        "pinball_loss": 139.17550952095183
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.7241666666666666,
+        "pinball_loss": 129.68677399075148
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8183333333333334,
+        "pinball_loss": 106.70328583524865
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.8758333333333334,
+        "pinball_loss": 89.20001603814232
+      },
+      {
+        "segment": "high_volume",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.94,
+        "pinball_loss": 66.54262114220563
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.6083333333333333,
+        "pinball_loss": 12.8749591464255
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.6541666666666667,
+        "pinball_loss": 13.514472973674051
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.7408333333333333,
+        "pinball_loss": 13.125645280681644
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8491666666666666,
+        "pinball_loss": 11.77423274513217
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.8983333333333333,
+        "pinball_loss": 10.595549151177966
+      },
+      {
+        "segment": "long_tail",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.9541666666666667,
+        "pinball_loss": 8.76732009131998
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.5,
+        "n": 1200,
+        "coverage": 0.8141666666666667,
+        "pinball_loss": 4.269781165480442
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.65,
+        "n": 1200,
+        "coverage": 0.8141666666666667,
+        "pinball_loss": 4.956951878645185
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.75,
+        "n": 1200,
+        "coverage": 0.8141666666666667,
+        "pinball_loss": 5.415037661834743
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.85,
+        "n": 1200,
+        "coverage": 0.8275,
+        "pinball_loss": 5.277036193793567
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.9,
+        "n": 1200,
+        "coverage": 0.8816666666666667,
+        "pinball_loss": 4.125524846346118
+      },
+      {
+        "segment": "intermittent",
+        "quantile": 0.95,
+        "n": 1200,
+        "coverage": 0.9416666666666667,
+        "pinball_loss": 2.5044373422348913
+      }
+    ]
+  },
+  "replenishment": {
+    "lead_weeks": 1,
+    "review_weeks": 1,
+    "protection_weeks": 2,
+    "baseline_lookback_weeks": 4,
+    "service_quantile": 0.85,
+    "holding_cost_per_unit_week": 0.08,
+    "shortage_cost_per_unit": 1.5,
+    "currency": "GBP",
+    "start_week": "2011-08-15",
+    "end_week": "2011-11-28",
+    "current_week": "2011-12-05",
+    "opening_on_hand_units": 48532,
+    "opening_on_order_units": 0
+  }
+}

@@ -1,0 +1,28 @@
+# Statement of work acceptance checklist
+
+Review the release from a clean checkout and record the commit, completed run date, and test output in the client's acceptance copy. The evaluated product is a historical retail planning demonstration using UCI Online Retail II.
+
+| Delivery item | Acceptance check | Evidence |
+| --- | --- | --- |
+| Reproducible CPU batch | Install with `uv sync --locked`. Run `uv run --locked retail-forecast run` using the public source. Confirm successful exit and the files listed in the analyst runbook. | CLI output and `build/run_audit.json` |
+| Audited sales panel | Confirm that the audit records cancellation and return filtering, invalid-price rejection, full week boundaries, and selected SKU counts. Inspect `sku`, `week`, and `units` in Parquet. | `build/run_audit.json`, `build/weekly_sales.parquet` |
+| Availability screening | Run with a confirmed unavailable Monday for a modeled SKU. Verify that the SKU is absent from the new catalog and that `quarantined_skus` increases. | Scenario audit and `purchase_plan.csv` |
+| Forecast benchmark | Verify seasonal naive, exponential smoothing, and gradient boosting rows. Inspect WAPE and MASE for the full sample and each demand segment. Check that model selection ends before the rolling test begins. | `build/metrics.csv`, `build/backtest.parquet`, `build/run_audit.json` |
+| Probability calibration | Inspect weekly prediction interval endpoints and realized coverage. Check that direct protection quantiles cover the lead time plus one review week and have diagnostics on fully settled test horizons. | `build/backtest.parquet`, `build/forecasts.csv`, `build/metrics.csv`, `build/run_audit.json` |
+| Matched replenishment replay | Confirm the same replay demand and initial stock across the prior-four-week baseline and six forecast policies. Check holding cost, stockout SKU-week rate, lost-unit rate, and nondominated points. | `build/policy_frontier.csv`, `build/run_audit.json`, inventory tests |
+| Buying output | Verify one current recommendation per modeled SKU. Check that a partial inventory upload changes the matched rows to `provided` and that the order quantity follows the order-up-to formula. | Default and scenario `purchase_plan.csv` files |
+| FastAPI | Start `retail-forecast serve`. Check `/healthz` and `/v1/skus`, then retrieve one SKU forecast and reproduce an inventory override using both query counts. | Route responses and API tests |
+| Container recipe | Build the included `Dockerfile` and serve a generated snapshot. Query the container's `/healthz` and compare one SKU response with the locally served snapshot. | Container build output and route responses |
+| Static dashboard | Open `build/index.html`, filter by segment, search for a SKU, and inspect the forecast chart and order details. Serve `docs/` statically and confirm that its dashboard works without fetching data from an API. | Generated HTML and checked-in demo page |
+| Client handover | Confirm that the executive summary has two pages and shows measured replay results and assumptions. Confirm that an analyst can rerun a scenario and locate its outputs using the runbook. | `build/executive-summary.pdf`, `deliverables/RUNBOOK.md` |
+| Tests and workflow | Run `uv run --locked pytest -q`. Check that `.github/workflows/ci.yml` defines the Linux test job. Record the GitHub job result when the repository is hosted. | Terminal output and CI workflow |
+
+Submit the following evidence for sign-off.
+
+- [ ] Default batch reproduced and outputs inspected.
+- [ ] Availability and inventory scenarios reviewed.
+- [ ] API, dashboard, and container checks recorded.
+- [ ] Executive summary and runbook accepted.
+- [ ] Automated test output and CI status recorded.
+
+The modeled scope is weekly SKU-level planning with a fixed supplier lead time, lost sales, and illustrative holding and shortage costs. Invoice units are observed sales. The acceptance results establish performance for the recorded historical replay and stated assumptions. A live ordering decision also requires current inventory, current demand signals, and supplier constraints.
