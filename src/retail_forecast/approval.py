@@ -1,15 +1,54 @@
 """Shared eligibility rules for batch exports and read-only purchase snapshots."""
 
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
 from math import ceil
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MIN_PROTECTION_ORIGINS = 4
+LIVE_AVAILABILITY_WEEKS = 4
+APPROVAL_COLUMNS = ("sku", "review_week", "order_ready_quantity", "approval_expires_at")
 
 
-def current_review_week() -> date:
-    """Return the Monday of the host's current local business week."""
-    today = date.today()
+def current_time() -> datetime:
+    return datetime.now(UTC)
+
+
+def business_zone(name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(name) if name else ZoneInfo("UTC")
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("Use an IANA business timezone such as America/Denver or UTC.") from exc
+
+
+def current_review_week(zone: ZoneInfo) -> date:
+    """Return the Monday in the configured ordering team's timezone."""
+    today = current_time().astimezone(zone).date()
     return today - timedelta(days=today.weekday())
+
+
+@dataclass(frozen=True)
+class ApprovalWindow:
+    start: datetime
+    end: datetime
+
+    def fields(self) -> dict[str, str]:
+        return {
+            "approval_starts_at": self.start.isoformat().replace("+00:00", "Z"),
+            "approval_expires_at": self.end.isoformat().replace("+00:00", "Z"),
+        }
+
+    def is_current(self) -> bool:
+        return self.start <= current_time() < self.end
+
+
+def approval_window(review_week: date, zone: ZoneInfo) -> ApprovalWindow:
+    if review_week.weekday() != 0:
+        raise ValueError("Approval must start on the business review Monday.")
+    return ApprovalWindow(
+        datetime.combine(review_week, time.min, zone).astimezone(UTC),
+        datetime.combine(review_week + timedelta(days=7), time.min, zone).astimezone(UTC),
+    )
 
 
 def held_order(*reasons: str) -> dict:
@@ -29,6 +68,8 @@ def assess_order(
     inventory_source: str,
     inventory_as_of: str | None,
     receipt_source: str,
+    receipt_attested_as_of: str | None,
+    verified_available_weeks: int,
     activity_review: bool | None,
     calibration_n: int,
     calibration_weeks: int,
@@ -42,8 +83,10 @@ def assess_order(
         reasons.append("assumed_stock")
     elif inventory_source != "provided" or inventory_as_of != review_week:
         reasons.append("unverified_snapshot")
-    if receipt_source not in {"provided", "confirmed_zero"}:
+    if receipt_source not in {"provided", "confirmed_zero"} or receipt_attested_as_of != review_week:
         reasons.append("unverified_receipts")
+    if run_mode == "live" and verified_available_weeks != LIVE_AVAILABILITY_WEEKS:
+        reasons.append("unverified_availability")
     if activity_review is True:
         reasons.append("activity_review")
     elif activity_review is None:

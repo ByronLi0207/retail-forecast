@@ -244,6 +244,7 @@ def _metric_rows(backtest):
                 "model": name,
                 "segment": segment,
                 "n": len(group),
+                "observed_units": demand,
                 "wape": errors.sum() / demand if demand else np.nan,
                 "mase": scaled_errors.mean(),
                 "coverage": (~below & ~above).mean(),

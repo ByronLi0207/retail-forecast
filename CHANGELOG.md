@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Review round 5
+
+- Attested receipt completeness at the review date, required recent SKU availability and explicit buyer policy settings for live approval, and rejected replay windows shorter than the protection horizon.
+- Used one business timezone to publish UTC approval boundaries, expiring open dashboards and rejecting expired CSV exports.
+- Added frozen cost and unmet-sales thresholds and a runnable synthetic prospective example.
+- Led buyer views with the configured matched comparison, reported observed sales denominators and paired intermittent scores, and moved the dated pilot ahead of the benchmark.
+
 ### Review round 4
 
 - Shared approval eligibility between batch and API, required verified receipts, and added distinct no-order and historical scenario states.

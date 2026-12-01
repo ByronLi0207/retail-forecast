@@ -163,12 +163,15 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     policies = payload["policies"]
     baseline = next(row for row in policies if row["policy"] == "baseline")
     planning_policy = summary.get("planning_policy", "forecast")
-    chosen = next(
-        row for row in policies if row["policy"] == planning_policy and row["quantile"] == summary["service_quantile"]
-    )
+    quantile = summary["service_quantile"]
+    matched = {
+        row["policy"]: row for row in policies
+        if row["quantile"] == quantile and row["policy"] in {"forecast", "buffered_baseline"}
+    }
+    forecast, buffered = matched["forecast"], matched["buffered_baseline"]
+    chosen = matched[planning_policy]
+    comparator = buffered if chosen is forecast else forecast
     cheapest = min(policies, key=lambda row: row["total_cost"])
-    forecast85 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.85)
-    buffered85 = next(row for row in policies if row["policy"] == "buffered_baseline" and row["quantile"] == 0.85)
     forecast90 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.90)
     planning_model = summary.get("planning_model") or summary["model"]
     comparison_model = summary["model"] if planning_model == "trailing_mean" else "trailing_mean"
@@ -194,10 +197,11 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     if summary.get("clean_skus") is not None:
         cohort = f"{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs"
     _header(pdf, 1, "Replenishment results", f"{cohort}  |  Retrospective replay  |  {dates}", source)
-    demo_label = "FORECAST Q85 / DEMO DEFAULT" if public_source else "FORECAST Q85"
+    demo = public_source and summary.get("run_mode") == "historical" and chosen is forecast and quantile == 0.85
+    configured_label = f"{_policy_name(chosen).upper()} / {'DEMO DEFAULT' if demo else 'CONFIGURED'}"
     decisions = (
-        (demo_label, forecast85),
-        ("BUFFERED Q85", buffered85),
+        (configured_label, chosen),
+        (_policy_name(comparator).upper(), comparator),
         ("CHEAPEST TESTED", cheapest),
     )
     _cards(
@@ -214,8 +218,8 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     )
 
     _line(pdf, LEFT, 581, "Decision for the buying team", 12, bold=True)
-    delta = forecast85["total_cost"] - buffered85["total_cost"]
-    rates = forecast85["lost_unit_rate"], buffered85["lost_unit_rate"]
+    delta = forecast["total_cost"] - buffered["total_cost"]
+    rates = forecast["lost_unit_rate"], buffered["lost_unit_rate"]
     change = (
         f" The simulated unmet sales rate difference is {_delta((rates[0] - rates[1]) * 100, ' pp')}."
         if None not in rates else ""
@@ -223,13 +227,13 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     _paragraph(
         pdf,
         570,
-        f"At matched Q85, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} "
+        f"At matched Q{100 * quantile:g}, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} "
         f"{_policy_name(chosen)} is configured for the {protection}-week purchase plan.",
     )
 
     _line(pdf, LEFT, 518, "Matched policy replay", 12, bold=True)
-    compared = [forecast85, buffered85]
-    for row in (cheapest, chosen, forecast90, baseline):
+    compared = [chosen, comparator]
+    for row in (cheapest, forecast90, baseline):
         if row not in compared and len(compared) < 4:
             compared.append(row)
     columns = [
@@ -252,7 +256,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         _line(pdf, LEFT, y, title, 10, bold=key == "total_cost")
         for _, offset, row in columns:
             _line(pdf, LEFT + offset, y, formatter(row[key]), 10, right=True)
-    _tradeoff(pdf, policies, (forecast85, buffered85, cheapest))
+    _tradeoff(pdf, policies, (chosen, comparator, cheapest))
     _paragraph(
         pdf, 148,
         f"Assumed rates are GBP {summary['holding_cost']:.2f} per unit-week held and GBP "

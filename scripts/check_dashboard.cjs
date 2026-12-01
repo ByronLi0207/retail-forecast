@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
@@ -12,6 +13,66 @@ const statusLabels = {
 
 function displayQuantity(quantity) {
   return quantity === null ? "\u2014" : quantity.toLocaleString("en-GB");
+}
+
+async function checkLiveRollover(browser, file) {
+  const page = await browser.newPage({ locale: "en-GB", timezoneId: "Pacific/Honolulu" });
+  try {
+    const html = await fs.readFile(file, "utf8");
+    const runData = /(<script[^>]+id="run-data"[^>]*>)([^]*?)(<\/script>)/;
+    const snapshot = JSON.parse(html.match(runData)[2]);
+    snapshot.summary.run_mode = "live";
+    snapshot.summary.forecast_week = "2026-11-30";
+    snapshot.summary.approval_starts_at = "2026-11-30T05:00:00Z";
+    snapshot.summary.approval_expires_at = "2026-12-07T05:00:00Z";
+    snapshot.summary.service_quantile = 0.90;
+    snapshot.summary.planning_policy = "buffered_baseline";
+    Object.assign(snapshot.skus[0], { order_status: "ready_for_approval", order_quantity: 123, order_ready_quantity: 123,
+      scenario_quantity: null, hold_reasons: [] });
+    const testUrl = "https://dashboard.test/";
+    await page.route(testUrl, route => route.fulfill({
+      contentType: "text/html; charset=UTF-8",
+      body: html.replace(runData, (_, open, data, close) =>
+        `${open}${JSON.stringify(snapshot).replaceAll("<", "\\u003c")}${close}`),
+    }));
+    const render = () => page.goto(testUrl);
+    await page.clock.install({ time: new Date("2026-12-07T04:59:00Z") });
+    await render();
+    const status = page.locator("#order-status");
+    const quantity = page.locator("#order-ready-quantity");
+    const reasons = page.locator("#hold-reasons");
+    assert.equal(await status.getAttribute("data-status"), "ready_for_approval");
+    assert.equal(await quantity.textContent(), "123");
+    await page.clock.fastForward(60_000);
+    assert.equal(await status.getAttribute("data-status"), "hold", "Open tab expires without a UI event");
+    assert.equal(await quantity.textContent(), displayQuantity(null));
+    assert.match(await reasons.textContent(), /stale snapshot/i);
+    await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
+    assert.equal(await status.getAttribute("data-status"), "hold");
+    assert.deepEqual(await page.locator("#policy-decisions dt").allTextContents(),
+      ["Buffered Q90 (configured)", "Forecast Q90", "Cheapest tested"]);
+    assert.match(await page.locator("#policy-highlight").textContent(), /At matched Q90/);
+    assert.match(await page.locator("#matched-legend").textContent(), /Matched Q90/);
+    assert.equal(await page.locator('#policy-chart .selected-halo[data-quantile="0.9"]').count(), 2);
+
+    for (const [field, invalid] of [
+      ["approval_starts_at", undefined],
+      ["approval_expires_at", undefined],
+      ["approval_expires_at", "2027-02-30T05:00:00Z"],
+      ["approval_expires_at", "2027-01-04T05:00:00"],
+    ]) {
+      const saved = snapshot.summary[field];
+      snapshot.summary[field] = invalid;
+      await render();
+      assert.equal(await status.getAttribute("data-status"), "hold");
+      assert.equal(await quantity.textContent(), displayQuantity(null));
+      assert.match(await reasons.textContent(), /unverified snapshot/i);
+      snapshot.summary[field] = saved;
+    }
+    console.log(`${file}: verified live expiry in an open tab, invalid expiry holds, and matched Q90 policy views.`);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkDashboard(browser, file) {
@@ -129,6 +190,7 @@ async function checkDashboard(browser, file) {
 async function main(files) {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
   try {
+    await checkLiveRollover(browser, files[0]);
     for (const file of files) await checkDashboard(browser, file);
   } finally {
     await browser.close();

@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from datetime import date
 import json
 import math
 from pathlib import Path
@@ -12,17 +13,18 @@ import pandas as pd
 from pypdf import PdfReader
 
 from retail_forecast.api import create_app
+from retail_forecast.approval import APPROVAL_COLUMNS, approval_window, business_zone
 
 
 INTEGER_COLUMNS = {
-    "n", "n_mase", "n_intervals", "units", "lost_units", "sku_weeks", "stockout_sku_weeks",
+    "n", "n_mase", "n_intervals", "units", "observed_units", "lost_units", "sku_weeks", "stockout_sku_weeks",
     "holding_unit_weeks", "ordered_units", "ending_on_hand_units", "ending_on_order_units",
 }
 LABEL_COLUMNS = {"model", "segment", "policy", "pareto"}
 EXCLUSION_REASONS = {"insufficient_positive_history", "late_first_sale", "segment_cap", "confirmed_unavailability"}
 HOLD_REASONS = {
     "assumed_stock", "activity_review", "thin_calibration", "unverified_receipts",
-    "stale_snapshot", "what_if", "unverified_snapshot",
+    "stale_snapshot", "what_if", "unverified_snapshot", "unverified_availability",
 }
 MAX_ON_HAND = 999_999_999
 MAX_ON_ORDER = 3_999_999_996
@@ -86,6 +88,9 @@ def check_readme_headlines(readme, data, calendar):
     metrics = {(row["model"], row["segment"]): row for row in data["metrics"]}
     selected = metrics[summary["model"], "all"]
     trailing = metrics["trailing_mean", "all"]
+    intermittent = metrics[summary["model"], "intermittent"]
+    intermittent_baseline = metrics["trailing_mean", "intermittent"]
+    high_volume = metrics[summary["model"], "high_volume"]
     policies = {(row["policy"], row["quantile"]): row for row in data["policies"]}
     unbuffered = policies["baseline", None]
     forecast = policies["forecast", 0.85]
@@ -107,6 +112,9 @@ def check_readme_headlines(readme, data, calendar):
         "matched Q85 cost difference": f"**GBP {abs(delta):,.0f} {direction}**",
         "unbuffered Q85 cost comparison": f"**GBP {savings:,.0f} ({savings / unbuffered['total_cost']:.1%})**",
         "Q85 protection coverage": f"**{protection['coverage']:.1%}** of {protection['n']:,} settled",
+        "high-volume WAPE weight": f"**{high_volume['observed_units'] / selected['observed_units']:.1%}** of the {selected['observed_units']:,.0f} units",
+        "selected intermittent accuracy": f"**{intermittent['wape']:.1%} WAPE and {intermittent['mase']:.3f} MASE**",
+        "baseline intermittent accuracy": f"**{intermittent_baseline['wape']:.1%} WAPE and {intermittent_baseline['mase']:.3f} MASE**",
     }
     for index, block in enumerate(calendar["blocks"], start=1):
         combined = next(row for row in block["paired_point_metrics"] if row["segment"] == "all")
@@ -135,6 +143,14 @@ def check_readme_headlines(readme, data, calendar):
         ]
         if table.get(label) != expected_cells:
             raise AssertionError(f"README replay table drift: {label}")
+    for label, segment in (("High volume", "high_volume"), ("Long tail", "long_tail"), ("Intermittent", "intermittent")):
+        row = metrics[summary["model"], segment]
+        expected_cells = [
+            f"{row['observed_units']:,.0f}", f"{row['n_intervals']:,}", f"{row['wape']:.1%}", f"{row['mase']:.2f}",
+            f"{row['coverage']:.1%}", f"{row['above_upper']:.1%}", f"{row['mean_width']:,.0f} units",
+        ]
+        if table.get(label) != expected_cells:
+            raise AssertionError(f"README segment table drift: {label}")
 
 
 def compare_release(directory, data, release, calendar_blocks=None):
@@ -177,6 +193,10 @@ def approval_rows(snapshot):
         assert ("activity_review" in reasons) == item["review_required"]
         assert item["receipt_source"] in {"provided", "confirmed_zero", "unverified"}
         assert ("unverified_receipts" in reasons) == (item["receipt_source"] == "unverified")
+        if item["receipt_source"] != "unverified":
+            assert item["receipt_attested_as_of"] == summary["forecast_week"]
+        evidence_required = mode == "live" and item["verified_available_weeks"] != summary["availability_window_weeks"]
+        assert ("unverified_availability" in reasons) == evidence_required
         settled = item["protection_calibration_n"]
         rank = math.ceil((settled + 1) * summary["service_quantile"])
         enough = item["protection_calibration_weeks"] >= summary["minimum_protection_origins"] and rank <= settled
@@ -196,7 +216,7 @@ def approval_rows(snapshot):
             scenario_rows.append({**record, "scenario_quantity": scenario})
         else:
             assert status == "ready_for_approval" and ready == indicative and scenario is None
-            ready_rows.append({**record, "order_ready_quantity": ready})
+            ready_rows.append({**record, "order_ready_quantity": ready, "approval_expires_at": summary["approval_expires_at"]})
     return sorted(ready_rows, key=lambda row: row["sku"]), sorted(scenario_rows, key=lambda row: row["sku"])
 
 
@@ -238,12 +258,27 @@ def main(directory: Path) -> dict:
     assert not panel[["sku", "week"]].duplicated().any()
     assert len(forecasts) == 4 * len(plan)
     assert len(backtest) == 4 * int(metrics.loc[metrics["segment"].eq("all"), "n"].iloc[0])
+    model_units = backtest.groupby("model", observed=True)["actual"].sum()
+    segment_units = backtest.groupby(["model", "segment"], observed=True)["actual"].sum()
+    for row in metrics.itertuples(index=False):
+        expected = model_units[row.model] if row.segment == "all" else segment_units[row.model, row.segment]
+        assert row.observed_units == expected
     assert policies.groupby("policy").size().to_dict() == {"baseline": 1, "forecast": 6, "buffered_baseline": 6}
     assert policies["units"].nunique() == 1
     assert (plan["order_quantity"] == (plan["target_stock"] - plan["on_hand"] - plan["on_order"]).clip(lower=0)).all()
-    assert list(ready.columns) == ["sku", "review_week", "order_ready_quantity"]
+    assert list(ready.columns) == list(APPROVAL_COLUMNS)
     assert list(scenarios.columns) == ["sku", "review_week", "scenario_quantity"]
     assert audit["order_review"]["run_mode"] == summary["run_mode"]
+    for key in ("business_timezone", "approval_starts_at", "approval_expires_at", "availability_window_weeks"):
+        assert audit["order_review"][key] == summary[key]
+    expire_live = False
+    if summary["run_mode"] == "live":
+        window = approval_window(date.fromisoformat(summary["forecast_week"]), business_zone(summary["business_timezone"]))
+        assert window.fields() == {key: summary[key] for key in ("approval_starts_at", "approval_expires_at")}
+        assert all(audit["replenishment"][key] == value for key, value in audit["order_review"]["buyer_settings"].items())
+        expire_live = not window.is_current()
+    else:
+        assert summary["approval_expires_at"] is None
     assert len(ready) == audit["order_review"]["rows_ready_for_approval"]
     assert len(scenarios) == audit["order_review"]["scenario_queue_rows"]
     assert ({row["sku"]: row["order_status"] for row in snapshot["skus"]} == plan.set_index("sku")["order_status"].to_dict())
@@ -265,11 +300,17 @@ def main(directory: Path) -> dict:
         response = client.get(url)
         assert response.status_code == 200
         saved = response.json()
-        for field in ("order_quantity", "order_status", "hold_reasons", "order_ready_quantity", "scenario_quantity"):
+        if expire_live:
+            sku = {**sku, "order_status": "hold", "hold_reasons": [*sku["hold_reasons"], "stale_snapshot"],
+                   "order_ready_quantity": None, "scenario_quantity": None}
+        for field in ("order_quantity", "order_status", "hold_reasons", "order_ready_quantity", "scenario_quantity",
+                      "verified_available_weeks"):
             compare_payloads(saved[field], sku[field], f"SKU API {field}")
+        assert saved["approval_expires_at"] == summary["approval_expires_at"]
         assert saved["saved_inventory_source"] == saved["inventory_source"] == sku["inventory_source"]
         assert saved["saved_inventory_as_of"] == saved["inventory_as_of"] == sku["inventory_as_of"]
         assert saved["saved_receipt_source"] == saved["receipt_source"] == sku["receipt_source"]
+        assert saved["saved_receipt_attested_as_of"] == saved["receipt_attested_as_of"] == sku["receipt_attested_as_of"]
         updated = client.get(url, params={"on_hand": MAX_ON_HAND, "on_order": MAX_ON_ORDER})
         assert updated.status_code == 200
         override = updated.json()
@@ -277,7 +318,8 @@ def main(directory: Path) -> dict:
         assert override["order_status"] == "hold" and "what_if" in override["hold_reasons"]
         assert override["order_ready_quantity"] is None and override["scenario_quantity"] is None
         assert override["inventory_source"] == override["receipt_source"] == "scenario"
-        for field in ("saved_inventory_source", "saved_inventory_as_of", "saved_receipt_source"):
+        assert override["receipt_attested_as_of"] is None
+        for field in ("saved_inventory_source", "saved_inventory_as_of", "saved_receipt_source", "saved_receipt_attested_as_of"):
             assert override[field] == saved[field]
         restored = client.get(url)
         assert restored.status_code == 200

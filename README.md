@@ -10,6 +10,24 @@ A buying team can look up a SKU, see its recent sales and next-week prediction i
 
 In the public demo, open SKU **21212**, then try **200 on hand** and **100 eligible inbound**. The indicative order becomes **1,631 units** and stays on hold as a what-if. Use **Reset** to return to the saved snapshot, then open SKU **37410** to see an activity hold and the item's last sale week.
 
+### Reproduce the dated pilot
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or 3.12, run this example from the repository root. It uses the included synthetic CSVs and runs offline once dependencies are installed. The historical scenario queue contains `PANTRY-LG,2024-12-30,361`. The live approval queue is empty.
+
+```sh
+uv run --locked retail-forecast run \
+  --weekly-sales examples/weekly_sales.csv --output build-pilot \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 \
+  --planning-method buffered-mean --service-quantile 0.90
+cat build-pilot/scenario_queue.csv
+uv run --locked retail-forecast serve --snapshot build-pilot/snapshot.json --port 8001
+# In another terminal:
+curl -fsS http://127.0.0.1:8001/v1/skus/PANTRY-LG
+```
+
+The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. An unverified ledger holds the quantity. The [runbook](deliverables/RUNBOOK.md) covers current-week approval and a prospective pilot with thresholds on your own data.
+
 ## Results from the public data run
 
 With the same quantile calibration, Forecast Q85 incurred **GBP 2,486 more** modeled cost than the buffered mean at Q85. Forecast Q85 is the configured demo setting.
@@ -28,15 +46,19 @@ Relative to the unbuffered mean, it lowered modeled cost by **GBP 68,239 (35.5%)
 
 The default run evaluates **240 of 4,675 cleaned SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE**. The nominal 90% intervals covered **90.0%** of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound **7.7%** of the time and fell below the lower bound **2.2%** of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](deliverables/forecast-metrics.csv) cover all four methods and demand segments.
 
-| Held-out segment | Valid intervals | WAPE | MASE | Coverage | Above upper | Mean width |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| High volume | 1,280 | 53.5% | 0.69 | 89.7% | 8.8% | 636 units |
-| Long tail | 1,280 | 87.2% | 0.75 | 91.0% | 7.7% | 52 units |
-| Intermittent | 1,280 | 71.6% | 1.04 | 89.4% | 6.8% | 10 units |
+| Held-out segment | Observed units | Valid intervals | WAPE | MASE | Coverage | Above upper | Mean width |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| High volume | 380,414 | 1,280 | 53.5% | 0.69 | 89.7% | 8.8% | 636 units |
+| Long tail | 22,240 | 1,280 | 87.2% | 0.75 | 91.0% | 7.7% | 52 units |
+| Intermittent | 8,266 | 1,280 | 71.6% | 1.04 | 89.4% | 6.8% | 10 units |
+
+High-volume items account for **92.6%** of the 410,920 units in aggregate WAPE. On the same 1,280 intermittent SKU-weeks, exponential smoothing scored **71.6% WAPE and 1.044 MASE** versus **71.7% WAPE and 1.034 MASE** for the four-week mean.
 
 The WAPE edge varied across two earlier 16-week blocks added after inspecting the main run. Gradient boosting scored **72.6% versus 71.5%** for the four-week mean, and its Q85 replay cost **GBP 4,934 more** than the matched buffered mean. In the next block, exponential smoothing scored **62.3% versus 64.2%**, and its Q85 replay cost **GBP 893 less**. Each block refits its own training-only cohort and pairs the same SKU-weeks. The second block is the main run's calibration period. The pooled development ranking compares 12 calibrated policies. Across the two blocks, buffered Q85 had the lowest pooled modeled cost, **GBP 216,425.44** with **12.12%** of units unmet, compared with **GBP 220,466.22** and **13.29%** for the configured forecast Q85. The audit records buffered Q85 as a candidate for a later unseen block, with the operational default configured separately. See the [paired calendar-block results](deliverables/calendar-block-validation.json).
 
-A purchase plan shows last sale week, indicative quantity and holds for each SKU. Assumed stock, an incomplete receipt ledger, unresolved activity flags and thin calibration hold the SKU out of both queues. Historical runs write eligible test quantities to `scenario_queue.csv`. Current-week live runs can write a positive quantity to `order_ready.csv` for a buyer to review and approve. A zero-unit eligible calculation is labeled No order needed.
+A purchase plan shows last sale week, indicative quantity and holds for each SKU. Assumed stock, unattested receipts, unresolved activity flags and thin calibration hold the SKU out of both queues. Historical runs write eligible test quantities to `scenario_queue.csv`. Live approvals also require verified availability for the last four completed weeks. The `export-approval` command checks the saved live snapshot against the business-week expiration before writing an approval CSV. A zero-unit eligible calculation is labeled No order needed.
+
+Both policies update from the same recorded weekly sales even after a simulated stockout. This replay cannot estimate how an actual stockout would change the sales used for future forecasts. The bundled prospective exercise uses synthetic data.
 
 ## Run it
 
@@ -47,23 +69,6 @@ uv run --locked retail-forecast run
 ```
 
 This command installs the locked environment if needed, fetches the 43.5 MiB public archive, and creates `build/index.html`, the PDF, the Parquet audit tables, and the forecast and order CSVs. Subsequent runs reuse the verified `.cache/data/` archive. The [analyst runbook](deliverables/RUNBOOK.md) documents the output files, input CSVs, cost settings, Docker commands, and scenario checks.
-
-### Reproduce the dated pilot
-
-The synthetic pilot runs offline after installing dependencies. It produces a historical scenario queue with one row, `PANTRY-LG,2024-12-30,361`. The live approval queue is empty.
-
-```sh
-uv run --locked retail-forecast run \
-  --weekly-sales examples/weekly_sales.csv --output build-pilot \
-  --inventory examples/inventory.csv --inbound examples/inbound.csv \
-  --planning-method buffered-mean --service-quantile 0.90
-cat build-pilot/scenario_queue.csv
-uv run --locked retail-forecast serve --snapshot build-pilot/snapshot.json --port 8001
-# In another terminal:
-curl -fsS http://127.0.0.1:8001/v1/skus/PANTRY-LG
-```
-
-Follow the [analyst runbook](deliverables/RUNBOOK.md) for current-week approval mode and a frozen prospective comparison on your own data.
 
 ### Serve the public benchmark
 

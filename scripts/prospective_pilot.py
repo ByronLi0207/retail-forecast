@@ -15,7 +15,7 @@ from retail_forecast import data, forecast, inventory
 from retail_forecast.source import sha256_file
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 OPENING_RULE = "Ceiling of prior four-week mean sales times lead-plus-review weeks; zero inbound."
 
 
@@ -126,6 +126,10 @@ def _freeze(args):
         "cohort": cohort,
         "candidate_policy": candidate,
         "comparator_policy": comparator,
+        "success_thresholds": {
+            "minimum_cost_improvement": args.minimum_cost_improvement,
+            "maximum_unmet_unit_rate": args.maximum_unmet_unit_rate,
+        },
         "forecast_model": frozen.model,
         "model_selection": frozen.diagnostics["selection"],
         "opening_inventory_rule": OPENING_RULE,
@@ -197,6 +201,29 @@ def _policy_reports(result, replay, manifest):
     return rows
 
 
+def _pilot_decision(candidate, comparator, thresholds):
+    minimum = thresholds["minimum_cost_improvement"]
+    maximum = thresholds["maximum_unmet_unit_rate"]
+    comparator_cost = comparator["modeled_total_cost"]
+    improvement = None
+    cost_passed = None
+    if comparator_cost > 0:
+        improvement = (comparator_cost - candidate["modeled_total_cost"]) / comparator_cost
+        cost_passed = improvement >= minimum or math.isclose(improvement, minimum, rel_tol=1e-12)
+    unmet_rate = candidate["unmet_unit_rate"]
+    service_passed = unmet_rate <= maximum if unmet_rate is not None else None
+    status = "pass"
+    if False in (cost_passed, service_passed):
+        status = "fail"
+    elif None in (cost_passed, service_passed):
+        status = "inconclusive"
+    return {
+        "status": status,
+        "cost_improvement": {"minimum": minimum, "observed": improvement, "passed": cost_passed},
+        "unmet_unit_rate": {"maximum": maximum, "observed": unmet_rate, "passed": service_passed},
+    }
+
+
 def _evaluate(args):
     manifest = _read_manifest(args.manifest, args.fingerprint)
     history = data.read_weekly_sales(args.history)
@@ -228,6 +255,8 @@ def _evaluate(args):
     )
     if replay.settings["opening_on_hand_units"] != manifest["opening_on_hand_units"]:
         raise ValueError("Replay opening inventory did not reproduce the frozen value.")
+    policies = _policy_reports(result, replay, manifest)
+    candidate, comparator = policies
     report = {
         "schema_version": SCHEMA_VERSION,
         "status": "frozen_holdout_replay",
@@ -241,13 +270,21 @@ def _evaluate(args):
         "opening_on_hand_units": manifest["opening_on_hand_units"],
         "currency": replay.settings["currency"],
         "settings": settings,
-        "policies": _policy_reports(result, replay, manifest),
+        "policies": policies,
+        "decision": _pilot_decision(candidate, comparator, manifest["success_thresholds"]),
     }
     content = _encode(report)
     if args.output is None:
         print(content.decode("utf-8"), end="")
     else:
         _write_new(args.output, content)
+
+
+def _fraction(value):
+    fraction = float(value)
+    if not 0 <= fraction <= 1:
+        raise argparse.ArgumentTypeError("A fraction must be between 0 and 1 inclusive.")
+    return fraction
 
 
 def main(argv=None):
@@ -267,6 +304,14 @@ def main(argv=None):
     freeze.add_argument("--service-quantile", type=float, choices=inventory.SERVICE_QUANTILES, default=0.85)
     freeze.add_argument("--holding-cost", type=float, default=0.08)
     freeze.add_argument("--shortage-cost", type=float, default=1.50)
+    freeze.add_argument(
+        "--minimum-cost-improvement", type=_fraction, required=True,
+        help="Minimum relative modeled cost reduction from the comparator, as a fraction from 0 to 1.",
+    )
+    freeze.add_argument(
+        "--maximum-unmet-unit-rate", type=_fraction, required=True,
+        help="Maximum candidate units unmet per observed unit, as a fraction from 0 to 1.",
+    )
     evaluate.add_argument("--fingerprint", required=True, help="SHA-256 retained independently from freeze.")
     evaluate.add_argument("--holdout", type=Path, required=True)
     evaluate.add_argument("--holdout-availability", type=Path, required=True)

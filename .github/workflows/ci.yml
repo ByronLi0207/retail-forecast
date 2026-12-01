@@ -60,6 +60,7 @@ jobs:
             --mount "type=bind,source=$pilot_root/output,target=/app/build" \
             retail-forecast:smoke run --weekly-sales /input/weekly_sales.csv \
             --inventory /input/inventory.csv --inbound /input/inbound.csv \
+            --receipts-complete-as-of 2024-12-30 \
             --planning-method buffered-mean
           uv run --locked python scripts/check_outputs.py "$pilot_root/output"
           container_id="$(docker run --detach --user "$host_user" --publish 127.0.0.1::8000 \

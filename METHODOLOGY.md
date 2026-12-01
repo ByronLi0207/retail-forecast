@@ -136,7 +136,10 @@ four-week mean with zero inbound units. A provided inventory CSV or both API
 query counts replaces that assumption for the selected item.
 
 Stockout rate is stockout SKU-weeks divided by all replay SKU-weeks. Unmet
-unit rate is unmet units divided by total observed sales replayed. The policy
+unit rate is unmet units divided by total observed sales replayed. Every
+policy updates against the same recorded weekly sales, including after its
+own simulated stockouts. The replay cannot estimate how actual stockouts
+would censor future forecast inputs. The policy
 frontier flags any tested point with no other point having both less or equal
 holding cost and less or equal unmet units, with at least one strictly lower.
 Q85 is the configured default, and both method and quantile can be set for a
@@ -167,12 +170,16 @@ can be regenerated with `uv run --locked python scripts/validate_calendar_blocks
 
 The prospective script writes and fingerprints a frozen manifest using history
 only. It records the cohort, model selection, exact subsequent dates, opening
-stock rule, candidate and comparator, quantile, supplier lead and cost rates.
+stock rule, candidate and comparator, quantile, supplier lead, cost rates and
+thresholds for minimum relative modeled cost improvement and maximum unmet
+unit rate.
 Evaluation verifies the independently retained digest, reads the later CSV
 and scores the fixed pair on the frozen dates. All modeled SKU-weeks need
 explicit verified availability. A censored block is rejected, retaining the
 original cohort. The report includes weekly WAPE, cumulative-horizon pinball
-loss using settled windows, simulated unmet sales units and modeled cost.
+loss using settled windows, simulated unmet sales units, modeled cost and a
+decision against the frozen thresholds. The checked-in exercise uses synthetic
+sales and availability.
 Use the procedure in the [analyst runbook](deliverables/RUNBOOK.md#freeze-and-evaluate-an-unseen-retailer-block).
 
 For a dated inventory input, usable stock is recorded after receipts already
@@ -182,10 +189,14 @@ protection window. Later quantities remain visible in the plan and audit.
 Items with eight or more consecutive zero-sales weeks carry an activity and
 availability review flag. The raw order calculation and historical replay
 are retained for inspection. Approval eligibility needs dated actual stock,
-a complete inbound ledger or confirmation of zero open receipts, no activity
+a complete inbound ledger or confirmation of zero open receipts, attested at
+the dated review, no activity
 hold, at least four distinct settled calibration origins and a
 feasible rank `ceil((n + 1) * q)` among the `n` residuals used for the protection
 target. The batch and API use the same approval rule. Historical runs export
 eligible positive quantities to the scenario queue. The live approval queue
-requires the next forecast to be the current local review Monday. A buyer
-must approve the final quantity.
+requires the next forecast to be the current review Monday in the buyer's
+business timezone. Each SKU also needs verified availability for the latest
+four completed weeks. The batch, API, dashboard and checked export use the
+same approval window, which ends at the next business Monday at 00:00. A
+buyer must approve the final quantity.
