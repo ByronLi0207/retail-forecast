@@ -2,6 +2,7 @@
 
 import argparse
 from io import BytesIO
+import json
 import logging
 import os
 from pathlib import Path
@@ -34,11 +35,38 @@ CREDENTIAL = re.compile(
 CJK_TERMS = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "BOPOMOFO", "IDEOGRAPH")
 PUBLIC_EMAILS = {"noreply" + "@example.com"}
 CATEGORIES = ("CJK characters", "local paths", "email addresses", "private terms", "credential patterns", "unreadable records")
+DASHBOARD_DATA = re.compile(
+    r"(<script\b[^>]*\s+id\s*=\s*(?:\"run-data\"|'run-data')[^>]*>)(.*?)(</script\s*>)",
+    flags=re.IGNORECASE | re.DOTALL,
+)
 
 
 def git(*args, input_bytes=None):
     result = subprocess.run(["git", *args], input=input_bytes, capture_output=True, check=True)
     return result.stdout
+
+
+def json_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, member in value.items():
+            yield key
+            yield from json_strings(member)
+    elif isinstance(value, list):
+        for member in value:
+            yield from json_strings(member)
+
+
+def decode_dashboard_text(document):
+    def replace(match):
+        opening, fragment, closing = match.groups()
+        if fragment.strip() in {"$payload", "${payload}"}:
+            return match.group()
+        decoded = "\n".join(json_strings(json.loads(fragment)))
+        return f"{opening}\n{decoded}\n{closing}"
+
+    return DASHBOARD_DATA.sub(replace, document)
 
 
 def extract_text(content):
@@ -52,7 +80,7 @@ def extract_text(content):
         with Image.open(BytesIO(content)) as image:
             text = [value for value in image.info.values() if isinstance(value, str)]
     elif b"\x00" not in content:
-        return content.decode("utf-8", errors="replace"), ""
+        return decode_dashboard_text(content.decode("utf-8", errors="replace")), ""
     else:
         text = []
     # Also check recognizable plaintext patterns in binary objects.

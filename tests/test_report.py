@@ -33,6 +33,8 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         "review_zero_weeks": 8,
         "test_start": "2024-07-01",
         "test_end": "2024-07-22",
+        "forecast_week": "2024-07-29",
+        "protection_end_exclusive": "2024-08-12",
         "lead_weeks": 1,
         "review_weeks": 1,
         "service_quantile": 0.85,
@@ -54,7 +56,19 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     coverage = {"segment": "all", "quantile": 0.85, "n": 8, "coverage": 0.50}
     payload = {
         "summary": summary,
-        "metrics": [winner, {**winner, "model": "trailing_mean", "wape": 0.4}],
+        "metrics": [
+            winner,
+            {
+                **winner,
+                "model": "trailing_mean",
+                "wape": 0.4,
+                "mase": 0.9,
+                "coverage": 0.8,
+                "above_upper": 0.1,
+                "n_intervals": 10,
+                "mean_width": 20,
+            },
+        ],
         "policies": [
             policy("baseline", None, 1_450),
             policy("forecast", 0.85, 1_200),
@@ -79,7 +93,10 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     assert "3 of 8 cleaned SKUs" in buyer
     assert "Retailer weekly sales" in buyer
     assert "Online Retail II" not in buyer
-    assert "12 24.0% 0.80 77.8% 11.1% 9 16.00" in diagnostics
+    assert "Trailing four-week mean | Configured planning model" in diagnostics
+    assert "12 40.0% 0.90 80.0% 10.0% 10 20.00" in diagnostics
+    assert "Exponential smoothing scored 24.0% WAPE on these weeks." in diagnostics
     assert "WAPE is total absolute error divided by total observed units." in diagnostics
     assert "The configured 2-week Buffered Q85 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
     assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics
+    assert "strictly after the 2024-07-29 review and before 2024-08-12" in diagnostics

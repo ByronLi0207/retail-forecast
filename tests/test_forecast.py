@@ -69,6 +69,7 @@ def test_cumulative_errors_only_enter_pool_after_full_horizon_is_observed():
     assert rows.loc["C", "protection_actual"] == 11
     # Ten calibration origins, three SKUs and two open origins at this cutoff.
     assert (rows["protection_calibration_n"] == 24).all()
+    assert (rows["protection_calibration_weeks"] == 8).all()
     assert rows["protection_calibration_pool"].eq("global").all()
     assert rows["calibration_n"].eq(30).all()
     assert operational.groupby("week")["protection_actual"].count().tolist() == [3, 3, 0, 0]
@@ -137,3 +138,20 @@ def test_benchmark_reports_calibration_error_outside_candidate_scores():
     assert benchmark["mae"] == pytest.approx(2.5)
     assert "trailing_mean" not in selection["candidate_wape"]
     assert "trailing_mean" not in selection["candidate_mae"]
+
+
+
+def test_one_sku_minimum_origin_counts_track_settlement_and_window():
+    panel = sample_panel().query("sku == 'A'")
+    result = run_forecast(panel, calibration_weeks=4, test_weeks=4, lead_weeks=3)
+    for model in (result.model, "trailing_mean"):
+        history = result.backtest.loc[result.backtest["model"].eq(model)]
+        current = result.current.loc[result.current["model"].eq(model)].iloc[0]
+        assert history["protection_calibration_weeks"].tolist() == [1, 2, 3, 4]
+        assert history["protection_calibration_n"].tolist() == [1, 2, 3, 4]
+        assert history["protection_calibration_pool"].eq("global").all()
+        assert current["protection_calibration_weeks"] == 4
+        assert np.isfinite(history["protection_q95"]).all()
+
+    no_protection = result.current.loc[~result.current["model"].isin((result.model, "trailing_mean"))]
+    assert no_protection["protection_calibration_weeks"].isna().all()

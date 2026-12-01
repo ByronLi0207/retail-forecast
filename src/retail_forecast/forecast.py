@@ -168,6 +168,10 @@ def _forecast_rows(
         for model_index, name in enumerate(MODELS):
             point = points[position, :, model_index]
             protection = protection_points.get(name)
+            settled_errors = (
+                cumulative_errors[name][protection_start:protection_stop]
+                if protection is not None else None
+            )
             values = {
                 "sku": skus,
                 "week": dates[origin],
@@ -185,6 +189,7 @@ def _forecast_rows(
                 values.update({
                     "protection_point": protection[position],
                     "protection_calibration_n": np.zeros(len(skus), dtype=int),
+                    "protection_calibration_weeks": len(settled_errors),
                     "protection_calibration_pool": np.full(len(skus), "", dtype=object),
                 })
                 for level in policy_quantiles:
@@ -202,9 +207,7 @@ def _forecast_rows(
                 values["calibration_pool"][in_segment] = source
                 if protection is None:
                     continue
-                errors, source = _calibration_pool(
-                    cumulative_errors[name][protection_start:protection_stop], in_segment
-                )
+                errors, source = _calibration_pool(settled_errors, in_segment)
                 values["protection_calibration_n"][in_segment] = len(errors)
                 values["protection_calibration_pool"][in_segment] = source
                 for level in policy_quantiles:
@@ -291,6 +294,7 @@ def run_forecast(
     Intervals use normalized absolute out-of-sample errors with the finite-sample
     conformal rank. Protection quantiles instead use signed direct-horizon errors,
     whose complete actuals become eligible only once the full horizon has passed.
+    Protection calibration weeks count distinct settled origins in that dense panel pool.
     Reported coverage is empirical because panel errors may be serially and
     cross-sectionally dependent.
     """

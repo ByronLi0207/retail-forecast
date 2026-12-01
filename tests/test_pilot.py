@@ -1,4 +1,7 @@
 from pathlib import Path
+import csv
+import hashlib
+import json
 
 from fastapi.testclient import TestClient
 import pytest
@@ -44,6 +47,9 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
     assert sku["order_quantity"] == max(0, sku["target_stock"] - 17)
     assert sku["zero_sales_weeks"] == 8 and sku["last_sale_week"] == "2024-10-28"
     assert sku["review_required"] is True and payload["summary"]["review_skus"] == 1
+    assert sku["order_status"] == "hold" and sku["hold_reasons"] == ["activity_review"]
+    assert sku["order_ready_quantity"] is None
+    assert payload["summary"]["protection_end_exclusive"] == "2025-01-13"
     with TestClient(create_app(output / "snapshot.json")) as client:
         response = client.get("/v1/skus/PANTRY-LG", params={"on_hand": 0, "on_order": 1})
         assert response.status_code == 200
@@ -51,7 +57,15 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
         assert plan["review_required"] and plan["last_sale_week"] == "2024-10-28"
         assert plan["planning_policy"] == "buffered_baseline"
         assert plan["inventory_as_of"] == "2024-12-30" and plan["inbound_after_protection"] is None
+        assert plan["protection_end_exclusive"] == "2025-01-13"
+        assert plan["order_status"] == "hold" and "what_if" in plan["hold_reasons"]
+        assert plan["order_ready_quantity"] is None
     assert (output / "index.html").resolve().parent == (output / "current").resolve()
+    assert (output / "order_ready.csv").read_text().splitlines() == ["sku,review_week,order_ready_quantity"]
+    input_hashes = json.loads((output / "run_audit.json").read_text())["pilot_input_sha256"]
+    assert input_hashes["sales"] == hashlib.sha256(inactive.read_bytes()).hexdigest()
+    assert input_hashes["inventory"] == hashlib.sha256(inventory.read_bytes()).hexdigest()
+    assert input_hashes["inbound"] == hashlib.sha256(inbound.read_bytes()).hexdigest()
 
 
 def test_settings_rejected_before_public_download(tmp_path, monkeypatch):
@@ -73,9 +87,6 @@ def test_wrong_inventory_date_and_pre_review_arrivals_are_rejected(tmp_path):
     stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-23,12\n")
     with pytest.raises(ValueError, match="2024-12-30"):
         run_pipeline(tmp_path / "build", tmp_path / "cache", weekly_sales_path=example, inventory_path=stock)
-    stock.write_text("sku,as_of,on_hand\nOUTSIDE,2024-12-30,12\n")
-    with pytest.raises(ValueError, match=r"OUTSIDE \(not_in_sales\)"):
-        run_pipeline(tmp_path / "build", tmp_path / "cache", weekly_sales_path=example, inventory_path=stock)
     stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,12\n")
     inbound = tmp_path / "inbound.csv"
     inbound.write_text("sku,due_week,units\nPANTRY-LG,2024-12-30,5\n")
@@ -84,3 +95,63 @@ def test_wrong_inventory_date_and_pre_review_arrivals_are_rejected(tmp_path):
             tmp_path / "build", tmp_path / "cache",
             weekly_sales_path=example, inventory_path=stock, inbound_path=inbound,
         )
+
+
+def test_positive_approval_queue_excludes_assumed_and_unmatched_rows(tmp_path):
+    example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    stock = tmp_path / "stock.csv"
+    stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,0\nOUTSIDE,2024-12-30,12\n")
+    availability = tmp_path / "availability.csv"
+    availability.write_text("sku,week\n")
+    output = tmp_path / "build"
+    payload = run_pipeline(
+        output, tmp_path / "cache", weekly_sales_path=example,
+        inventory_path=stock, availability_path=availability,
+    )
+    plan = next(row for row in payload["skus"] if row["sku"] == "PANTRY-LG")
+    assert plan["order_status"] == "ready_for_approval" and plan["order_ready_quantity"] > 0
+    assert all("assumed_stock" in row["hold_reasons"] for row in payload["skus"] if row["sku"] != "PANTRY-LG")
+    assert list(csv.DictReader((output / "order_ready.csv").open())) == [{
+        "sku": "PANTRY-LG", "review_week": "2024-12-30", "order_ready_quantity": str(plan["order_quantity"]),
+    }]
+    assert list(csv.DictReader((output / "stock_exclusions.csv").open())) == [{
+        "sku": "OUTSIDE", "source": "inventory", "week": "2024-12-30", "reason": "not_in_sales",
+    }]
+    audit = json.loads((output / "run_audit.json").read_text())
+    assert audit["pilot_input_sha256"]["availability"] == hashlib.sha256(availability.read_bytes()).hexdigest()
+
+
+def test_one_sku_q95_is_indicative_when_the_residual_count_is_thin(tmp_path):
+    example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    sales = tmp_path / "weekly.csv"
+    sales.write_text("\n".join(row for row in example.read_text().splitlines()
+                               if row.startswith(("sku,", "PANTRY-LG,"))) + "\n")
+    stock = tmp_path / "inventory.csv"
+    stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,0\n")
+    payload = run_pipeline(
+        tmp_path / "build", tmp_path / "cache", RunSettings(service_quantile=0.95),
+        weekly_sales_path=sales, inventory_path=stock,
+    )
+    plan = payload["skus"][0]
+    assert plan["protection_calibration_weeks"] == 16
+    assert plan["protection_calibration_n"] == 16
+    assert plan["order_quantity"] > 0 and plan["order_ready_quantity"] is None
+    assert plan["hold_reasons"] == ["thin_calibration"]
+
+
+def test_large_valid_receipts_round_trip_through_batch_and_api(tmp_path):
+    example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    stock = tmp_path / "inventory.csv"
+    stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,0\n")
+    inbound = tmp_path / "inbound.csv"
+    inbound.write_text("sku,due_week,units\nPANTRY-LG,2025-01-06,900000000\nPANTRY-LG,2025-01-13,900000000\n")
+    output = tmp_path / "build"
+    run_pipeline(
+        output, tmp_path / "cache", RunSettings(lead_weeks=2), weekly_sales_path=example,
+        inventory_path=stock, inbound_path=inbound,
+    )
+    with TestClient(create_app(output / "snapshot.json")) as client:
+        stored = client.get("/v1/skus/PANTRY-LG").json()
+        assert stored["on_order"] == 1_800_000_000 and stored["order_ready_quantity"] == 0
+        trial = client.get("/v1/skus/PANTRY-LG", params={"on_hand": 0, "on_order": stored["on_order"]})
+        assert trial.status_code == 200 and trial.json()["order_ready_quantity"] is None

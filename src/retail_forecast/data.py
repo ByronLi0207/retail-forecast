@@ -2,6 +2,8 @@
 
 import csv
 from dataclasses import dataclass
+from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 import unicodedata
 
@@ -11,6 +13,8 @@ import pandas as pd
 FIELDS = ["Invoice", "StockCode", "Description", "Quantity", "InvoiceDate", "Price"]
 RENAME = dict(zip(FIELDS, ("invoice", "sku", "description", "units", "date", "price")))
 MAX_PRICE_GBP = 1_000
+MAX_ON_HAND_UNITS = 999_999_999
+MAX_INBOUND_UNITS = 4 * MAX_ON_HAND_UNITS
 SEGMENTS = ("high_volume", "long_tail", "intermittent")
 
 
@@ -91,9 +95,10 @@ def _description(value: str) -> str:
 
 def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataFrame:
     """Require a known header and exactly the declared number of fields on every record."""
+    content = path.read_bytes()
     rows = []
     try:
-        with path.open(encoding="utf-8-sig", newline="") as source:
+        with StringIO(content.decode("utf-8-sig"), newline="") as source:
             reader = csv.reader(source, strict=True)
             header = next(reader, [])
             if len(header) != len(fields) or set(header) != set(fields):
@@ -109,6 +114,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
     frame["sku"] = codes.str.upper()
     if not codes.str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}").all():
         raise ValueError(f"{label} CSV has an invalid SKU. Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens.")
+    frame.attrs["sha256"] = sha256(content).hexdigest()
     return frame
 
 
@@ -233,9 +239,16 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
     availability_rows = 0
     quarantined = set()
     if availability is not None:
-        relevant = availability.loc[availability["week"].isin(starts)]
-        availability_rows = len(relevant)
-        excluded = cohort["sku"].isin(relevant["sku"])
+        known_skus = set(weekly["sku"])
+        unknown = sorted(set(availability["sku"]) - known_skus)
+        if unknown:
+            raise ValueError(f"Availability contains {len(unknown)} unknown SKU codes: {', '.join(unknown[:10])}.")
+        outside = availability.loc[~availability["week"].isin(starts), "week"].drop_duplicates().sort_values()
+        if not outside.empty:
+            dates = ", ".join(outside.head(10).dt.strftime("%Y-%m-%d"))
+            raise ValueError(f"Availability contains {len(outside)} weeks outside the full sales calendar: {dates}.")
+        availability_rows = len(availability)
+        excluded = cohort["sku"].isin(availability["sku"])
         quarantined = set(cohort.loc[excluded, "sku"])
         cohort = cohort.loc[~excluded]
     if cohort.empty:
@@ -270,6 +283,7 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
         clean_merchandise_skus=int(weekly["sku"].nunique()),
         modeled_skus=len(catalog),
         verified_unavailable_rows=availability_rows,
+        availability_screen="retrospective_full_calendar" if availability is not None else "none",
         quarantined_skus=len(quarantined),
         excluded_skus=len(exclusions),
         exclusions_by_reason={

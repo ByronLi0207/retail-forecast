@@ -35,7 +35,9 @@ jobs:
         if: matrix.python == '3.12'
         run: |
           uv run --locked retail-forecast run
-          uv run --locked python scripts/check_outputs.py build --compare-release
+          calendar_blocks="$RUNNER_TEMP/calendar-block-validation.json"
+          uv run --locked python scripts/validate_calendar_blocks.py --output "$calendar_blocks"
+          uv run --locked python scripts/check_outputs.py build --compare-release --calendar-blocks "$calendar_blocks"
       - name: Verify static buyer dashboard in Chromium
         if: matrix.python == '3.12'
         run: |
@@ -67,4 +69,6 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 \
             "http://$address/healthz"
           curl --fail --silent --show-error "http://$address/v1/skus/PANTRY-LG" | uv run --locked python -c \
-            'import json, sys; sku = json.load(sys.stdin); assert sku["planning_policy"] == "buffered_baseline"; assert (sku["on_hand"], sku["on_order"], sku["inbound_after_protection"]) == (12, 5, 90)'
+            'import json, sys; sku = json.load(sys.stdin); assert sku["planning_policy"] == "buffered_baseline"; assert (sku["on_hand"], sku["on_order"], sku["inbound_after_protection"]) == (12, 5, 90); assert sku["order_status"] == "ready_for_approval" and sku["order_ready_quantity"] > 0'
+          curl --fail --silent --show-error "http://$address/v1/skus/PANTRY-LG?on_hand=0&on_order=0" | uv run --locked python -c \
+            'import json, sys; sku = json.load(sys.stdin); assert sku["order_quantity"] > 0; assert sku["order_status"] == "hold" and "what_if" in sku["hold_reasons"] and sku["order_ready_quantity"] is None'

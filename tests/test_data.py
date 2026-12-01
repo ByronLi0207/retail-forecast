@@ -131,3 +131,18 @@ def test_custom_segment_frequencies_use_positive_weeks_only(tmp_path):
     assert prepared.audit["last_full_week"] == str(weeks[-1].date())
     assert prepared.panel.shape[0] == 96
     assert prepared.catalog.set_index("sku").loc["SKU-2", "segment"] == "intermittent"
+
+
+@pytest.mark.parametrize(("row", "match"), [
+    ("UNKNOWN,2024-02-05", "unknown SKU codes: UNKNOWN"),
+    ("PANTRY-LG,2024-12-30", "weeks outside the full sales calendar: 2024-12-30"),
+])
+def test_availability_must_match_the_sales_calendar_and_catalog(tmp_path, row, match):
+    from pathlib import Path
+    from retail_forecast.data import prepare_weekly_sales, read_weekly_sales
+
+    sales = read_weekly_sales(Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv")
+    path = tmp_path / "availability.csv"
+    path.write_text(f"sku,week\n{row}\n")
+    with pytest.raises(ValueError, match=match):
+        prepare_weekly_sales(sales, availability=read_availability(path))

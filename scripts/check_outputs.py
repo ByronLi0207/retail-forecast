@@ -20,6 +20,9 @@ INTEGER_COLUMNS = {
 }
 LABEL_COLUMNS = {"model", "segment", "policy", "pareto"}
 EXCLUSION_REASONS = {"insufficient_positive_history", "late_first_sale", "segment_cap", "confirmed_unavailability"}
+HOLD_REASONS = {"assumed_stock", "activity_review", "thin_calibration", "what_if", "unverified_snapshot"}
+MAX_ON_HAND = 999_999_999
+MAX_ON_ORDER = 3_999_999_996
 
 
 def compare_payloads(actual, expected, path="artifact"):
@@ -70,7 +73,68 @@ def pdf_payload(path):
     return [" ".join((page.extract_text() or "").split()) for page in PdfReader(str(path)).pages]
 
 
-def compare_release(directory, data, release):
+def check_readme_headlines(readme, data, calendar):
+    """Check the labeled public benchmark headline figures and five replay rows."""
+    _, heading, content = readme.partition("## Results from the public data run\n")
+    if not heading:
+        raise AssertionError("README is missing its public benchmark results section")
+    results = content.split("\n## ", 1)[0]
+    summary = data["summary"]
+    metrics = {(row["model"], row["segment"]): row for row in data["metrics"]}
+    selected = metrics[summary["model"], "all"]
+    trailing = metrics["trailing_mean", "all"]
+    policies = {(row["policy"], row["quantile"]): row for row in data["policies"]}
+    unbuffered = policies["baseline", None]
+    forecast = policies["forecast", 0.85]
+    buffered = policies["buffered_baseline", 0.85]
+    protection = next(
+        row for row in data["calibration"]["protection_quantile_metrics"]
+        if row["segment"] == "all" and row["quantile"] == 0.85
+    )
+    savings = unbuffered["total_cost"] - forecast["total_cost"]
+    delta = forecast["total_cost"] - buffered["total_cost"]
+    direction = "more" if delta >= 0 else "less"
+
+    expected = {
+        "cohort size": f"**{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs**",
+        "selected WAPE": f"**{selected['wape']:.1%} WAPE**",
+        "trailing mean WAPE": f"**{trailing['wape']:.1%}**",
+        "selected MASE": f"**{selected['mase']:.2f} MASE**",
+        "weekly coverage": f"**{selected['coverage']:.1%}** of the {selected['n_intervals']:,} forecasts",
+        "matched Q85 cost difference": f"**GBP {abs(delta):,.0f} {direction}**",
+        "unbuffered Q85 cost comparison": f"**GBP {savings:,.0f} ({savings / unbuffered['total_cost']:.1%})**",
+        "Q85 protection coverage": f"**{protection['coverage']:.1%}** of {protection['n']:,} settled",
+    }
+    for index, block in enumerate(calendar["blocks"], start=1):
+        combined = next(row for row in block["paired_point_metrics"] if row["segment"] == "all")
+        expected[f"calendar block {index} WAPE"] = (
+            f"**{combined['forecast_wape']:.1%} versus {combined['trailing_mean_wape']:.1%}**"
+        )
+    for label, value in expected.items():
+        if value not in results:
+            raise AssertionError(f"README headline drift: {label}")
+
+    table = {}
+    for line in results.splitlines():
+        if line.startswith("|") and line.endswith("|"):
+            label, *cells = (cell.strip() for cell in line[1:-1].split("|"))
+            table[label] = cells
+    for label, row in (
+        ("Four-week mean, unbuffered", unbuffered),
+        ("Four-week mean, buffered Q85", buffered),
+        ("Forecast Q85 (default)", forecast),
+        ("Four-week mean, buffered Q90", policies["buffered_baseline", 0.90]),
+        ("Forecast Q90", policies["forecast", 0.90]),
+    ):
+        expected_cells = [
+            f"{row['lost_unit_rate']:.1%}", f"{row['stockout_rate']:.1%}",
+            f"GBP {row['holding_cost']:,.0f}", f"GBP {row['total_cost']:,.0f}",
+        ]
+        if table.get(label) != expected_cells:
+            raise AssertionError(f"README replay table drift: {label}")
+
+
+def compare_release(directory, data, release, calendar_blocks=None):
     handover = release / "deliverables"
     for generated, committed in (
         ("metrics.csv", "forecast-metrics.csv"), ("policy_frontier.csv", "policy-frontier.csv")
@@ -82,7 +146,41 @@ def compare_release(directory, data, release):
     compare_payloads(pdf_payload(directory / report), pdf_payload(handover / report), report)
     published = dashboard_data((release / "docs/index.html").read_text(encoding="utf-8"))
     compare_payloads(data, published, "docs/index.html")
+    calendar_file = "calendar-block-validation.json"
+    calendar = read_json(handover / calendar_file)
+    if calendar_blocks is not None:
+        compare_payloads(read_json(calendar_blocks), calendar, calendar_file)
+    check_readme_headlines((release / "README.md").read_text(encoding="utf-8"), data, calendar)
     print("Regenerated metrics, policy frontier, audit JSON, report text and dashboard data match the release.")
+    if calendar_blocks is not None:
+        print("Regenerated earlier calendar blocks match the release.")
+    print("README headline figures and replay table match the benchmark artifacts.")
+
+
+def order_ready_rows(snapshot):
+    rows = []
+    summary = snapshot["summary"]
+    for item in snapshot["skus"]:
+        reasons = item["hold_reasons"]
+        ready = item["order_ready_quantity"]
+        assert isinstance(reasons, list) and set(reasons) <= HOLD_REASONS and len(reasons) == len(set(reasons))
+        assert ("assumed_stock" in reasons) == (item["inventory_source"] == "assumed")
+        assert ("activity_review" in reasons) == item["review_required"]
+        settled = item["protection_calibration_n"]
+        rank = math.ceil((settled + 1) * summary["service_quantile"])
+        enough = item["protection_calibration_weeks"] >= summary["minimum_protection_origins"] and rank <= settled
+        assert ("thin_calibration" in reasons) == (not enough)
+        if reasons:
+            assert item["order_status"] == "hold" and ready is None
+            continue
+        assert item["order_status"] == "ready_for_approval" and ready == item["order_quantity"]
+        if ready > 0:
+            rows.append({
+                "sku": item["sku"],
+                "review_week": summary["forecast_week"],
+                "order_ready_quantity": ready,
+            })
+    return sorted(rows, key=lambda row: row["sku"])
 
 
 def main(directory: Path) -> dict:
@@ -94,6 +192,8 @@ def main(directory: Path) -> dict:
     backtest = pd.read_parquet(directory / "backtest.parquet")
     plan = pd.read_csv(directory / "purchase_plan.csv", dtype={"sku": "string"}, keep_default_na=False)
     exclusions = pd.read_csv(directory / "cohort_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
+    stock_exclusions = pd.read_csv(directory / "stock_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
+    ready = pd.read_csv(directory / "order_ready.csv", dtype={"sku": "string"}, keep_default_na=False)
     forecasts = pd.read_csv(directory / "forecasts.csv")
     metrics = pd.read_csv(directory / "metrics.csv")
     policies = pd.read_csv(directory / "policy_frontier.csv")
@@ -112,6 +212,9 @@ def main(directory: Path) -> dict:
     assert plan["sku"].is_unique and exclusions["sku"].is_unique
     assert set(plan["sku"]).isdisjoint(exclusions["sku"])
     assert exclusions["reason"].isin(EXCLUSION_REASONS).all()
+    assert list(stock_exclusions.columns) == ["sku", "source", "week", "reason"]
+    assert len(stock_exclusions) == audit["stock_inputs"]["unmatched_rows"] == summary["unmatched_stock_rows"]
+    assert stock_exclusions["source"].isin({"inventory", "inbound"}).all()
     assert sum(item["review_required"] for item in snapshot["skus"]) == summary["review_skus"]
     assert audit["forecast"]["selection"]["end"] < summary["test_start"]
     assert not panel[["sku", "week"]].duplicated().any()
@@ -120,6 +223,11 @@ def main(directory: Path) -> dict:
     assert policies.groupby("policy").size().to_dict() == {"baseline": 1, "forecast": 6, "buffered_baseline": 6}
     assert policies["units"].nunique() == 1
     assert (plan["order_quantity"] == (plan["target_stock"] - plan["on_hand"] - plan["on_order"]).clip(lower=0)).all()
+    assert list(ready.columns) == ["sku", "review_week", "order_ready_quantity"]
+    assert len(ready) == audit["order_review"]["rows_ready_for_approval"]
+    assert ({row["sku"]: row["order_status"] for row in snapshot["skus"]} == plan.set_index("sku")["order_status"].to_dict())
+    assert sum(row["order_status"] == "hold" for row in snapshot["skus"]) == summary["held_skus"]
+    compare_payloads(ready.sort_values("sku").to_dict(orient="records"), order_ready_rows(snapshot), "order_ready.csv")
     embedded = dashboard_data(html)
     compare_payloads(embedded, snapshot, "generated dashboard/snapshot")
 
@@ -127,13 +235,22 @@ def main(directory: Path) -> dict:
         sku = snapshot["skus"][0]
         response = client.get("/healthz")
         assert response.status_code == 200 and response.json()["sku_count"] == len(plan)
-        response = client.get(f"/v1/skus/{sku['sku']}")
-        assert response.status_code == 200 and response.json()["order_quantity"] == sku["order_quantity"]
-        updated = client.get(f"/v1/skus/{sku['sku']}", params={"on_hand": sku["target_stock"], "on_order": 1})
-        assert updated.status_code == 200 and updated.json()["order_quantity"] == 0
+        url = f"/v1/skus/{sku['sku']}"
+        response = client.get(url)
+        assert response.status_code == 200
+        for field in ("order_quantity", "order_status", "hold_reasons", "order_ready_quantity"):
+            compare_payloads(response.json()[field], sku[field], f"SKU API {field}")
+        updated = client.get(url, params={"on_hand": MAX_ON_HAND, "on_order": MAX_ON_ORDER})
+        assert updated.status_code == 200
+        override = updated.json()
+        assert override["order_quantity"] == max(0, sku["target_stock"] - MAX_ON_HAND - MAX_ON_ORDER)
+        assert override["order_status"] == "hold" and "what_if" in override["hold_reasons"]
+        assert override["order_ready_quantity"] is None
+        assert client.get(url, params={"on_hand": MAX_ON_HAND + 1, "on_order": 0}).status_code == 422
+        assert client.get(url, params={"on_hand": 0, "on_order": MAX_ON_ORDER + 1}).status_code == 422
     print(
         f"Verified {len(plan)} SKU plans, {len(exclusions)} cohort exclusions, {len(backtest)} backtest rows, "
-        f"{len(policies)} policies, 2 PDF pages and 3 API calls."
+        f"{len(ready)} positive order-ready rows, {len(policies)} policies, 2 PDF pages and 5 API calls."
     )
     return embedded
 
@@ -142,9 +259,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--compare-release", action="store_true", help="Compare results to the checked-in default release.")
+    parser.add_argument("--calendar-blocks", type=Path, help="Compare a regenerated calendar-block JSON in release mode.")
     args = parser.parse_args()
+    if args.calendar_blocks and not args.compare_release:
+        parser.error("--calendar-blocks requires --compare-release")
     current = args.directory / "current"
     directory = current.resolve(strict=True) if current.is_symlink() else args.directory
     data = main(directory)
     if args.compare_release:
-        compare_release(directory, data, Path(__file__).resolve().parents[1])
+        compare_release(directory, data, Path(__file__).resolve().parents[1], args.calendar_blocks)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Review round 3
+
+- Separated indicative quantities from the buyer approval queue and held assumed stock, activity flags, thin calibration, and what-if overrides.
+- Published exact review and receipt cutoff dates and aligned aggregate inbound limits across the batch, API, and dashboard.
+- Validated availability uploads against the sales panel, exported unmatched stock records, and fingerprinted all pilot CSV inputs.
+- Showed the configured planning model's interval reliability and compared development policy costs and service across two historical blocks.
+- Added CI checks for the calendar comparison and README headline figures, plus decoded dashboard JSON privacy checks.
+
 ### Review round 2
 
 - Added dated inventory and receipt-week inputs, protection-window filtering, and activity review flags across purchase plans, the API, and the dashboard.

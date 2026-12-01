@@ -168,7 +168,16 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     )
     cheapest = min(policies, key=lambda row: row["total_cost"])
     forecast90 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.90)
-    bench = next(row for row in metrics if row["model"] == "trailing_mean" and row["segment"] == "all")
+    planning_model = summary.get("planning_model") or summary["model"]
+    comparison_model = summary["model"] if planning_model == "trailing_mean" else "trailing_mean"
+    benchmark = next(
+        (row for row in metrics if row["model"] == comparison_model and row["segment"] == "all"),
+        None,
+    )
+    comparison_note = ""
+    if benchmark and comparison_model != planning_model:
+        label = MODEL_NAMES.get(comparison_model, comparison_model)
+        comparison_note = f" {label} scored {_pct(benchmark['wape'])} WAPE on these weeks."
     quantile = chosen["quantile"] * 100
     protection = summary["lead_weeks"] + summary["review_weeks"]
     public_source = summary.get("dataset_url") == "https://doi.org/10.24432/C5CG6D" or (
@@ -203,7 +212,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         570,
         f"{_policy_name(chosen)} is configured for the purchase plan and targets {protection} weeks of sales. "
         f"{_policy_name(cheapest)} has the lowest tested total cost under the stated assumptions. "
-        "All policies replay the same recorded sales and opening stock.",
+        "The retrospective replay uses the same recorded sales and opening stock across policies.",
     )
 
     _line(pdf, LEFT, 518, "Policy replay comparison", 12, bold=True)
@@ -250,8 +259,8 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         )
     pdf.showPage()
 
-    focus = MODEL_NAMES.get(summary["model"], summary["model"])
-    _header(pdf, 2, "Forecast reliability", f"{focus}  |  Selected using the earlier calibration period", source)
+    focus = MODEL_NAMES.get(planning_model, planning_model)
+    _header(pdf, 2, "Forecast reliability", f"{focus}  |  Configured planning model", source)
     _line(pdf, LEFT, 650, "Weekly sales, by demand segment", 12, bold=True)
     labels = (
         ("SKU-weeks", 172), ("WAPE", 222), ("MASE", 271), ("Coverage", 327),
@@ -259,7 +268,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     )
     for label, offset in labels:
         _line(pdf, LEFT + offset, 625, label, 8.5, bold=True, right=True)
-    for index, row in enumerate(row for row in metrics if row["model"] == summary["model"]):
+    for index, row in enumerate(row for row in metrics if row["model"] == planning_model):
         y = 600 - 25 * index
         _rule(pdf, y + 13)
         _line(pdf, LEFT, y, SEGMENT_NAMES[row["segment"]], 10, bold=row["segment"] == "all")
@@ -273,7 +282,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         pdf, 493,
         "WAPE is total absolute error divided by total observed units. MASE scales errors using each SKU's "
         f"historical naive error. Coverage and above-upper misses use the SKU-weeks with valid "
-        f"{summary['interval_level']:.0%} bounds. Mean width is in units. The four-week mean scored {_pct(bench['wape'])} WAPE.",
+        f"{summary['interval_level']:.0%} bounds. Mean width is in units.{comparison_note}",
     )
     protection_key = ("buffered_baseline_quantile_metrics" if planning_policy == "buffered_baseline"
                       else "protection_quantile_metrics")
@@ -298,12 +307,22 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     )
     review = summary.get("review_skus", 0)
     review_weeks = summary.get("review_zero_weeks", 8)
+    cutoff = summary.get("protection_end_exclusive")
+    review_date = summary.get("forecast_week")
+    receipt_rule = (
+        f"Count receipts due strictly after the {review_date} review and before {cutoff}."
+        if review_date and cutoff else f"Count only eligible receipts in the {protection}-week protection window."
+    )
+    availability_note = (
+        "Availability screening used the full calendar retrospectively."
+        if audit.get("availability_screen") == "retrospective_full_calendar"
+        else "Missing availability records leave historical stockouts unobserved."
+    )
     items = [
-        ("Data and availability", data_note + f"and covers {audit['full_weeks']} full weeks. Missing availability "
-         "records leave stockouts and unmet historical demand unobserved."),
-        ("Manual review and ordering inputs", f"{review:,} SKU proposals require review for at least {review_weeks} trailing "
-         f"zero-sales weeks. Supply actual on-hand and inbound due within {protection} weeks. Confirm availability, "
-         "supplier timing and case packs before ordering."),
+        ("Data and activity review", data_note + f"and covers {audit['full_weeks']} full weeks. "
+         f"{availability_note} {review:,} SKU proposals require review for at least {review_weeks} trailing zero-sales weeks."),
+        ("Order approval and receipt cutoffs", "Held proposals are indicative. Ready quantities require buyer approval. "
+         f"{receipt_rule} Check actual stock and supplier terms before ordering."),
         ("Forecast monitoring", "Track weekly coverage and error by segment after launch. Shifts in promotions, the catalog "
          "or supplier timing can change intervals, stockout rates and the cost trade-off."),
     ]

@@ -92,10 +92,15 @@
               <strong>Manual review required</strong>
               <p id="review-reason"></p>
             </div>
-            <p class="order-quantity" aria-live="polite" aria-atomic="true"><strong id="order-quantity"></strong> <span id="order-units">units</span></p>
+            <p class="order-quantity" aria-live="polite" aria-atomic="true">
+              <strong id="order-quantity"></strong><span id="order-units">units</span>
+              <span class="approval-status" id="order-status"></span>
+            </p>
+            <p class="hold-reasons" id="hold-reasons" role="status" hidden></p>
             <dl class="order-targets">
               <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
+              <div><dt>For approval</dt><dd id="order-ready-quantity"></dd></div>
             </dl>
             <div class="inventory-controls" role="group" aria-labelledby="inventory-heading">
               <div class="inventory-heading">
@@ -109,7 +114,7 @@
                 </div>
                 <div>
                   <label for="on-order">Inbound (units)</label>
-                  <input id="on-order" type="text" inputmode="numeric" pattern="[0-9]{1,9}" required autocomplete="off" aria-describedby="inbound-rule inventory-error">
+                  <input id="on-order" type="text" inputmode="numeric" pattern="[0-9]{1,10}" required autocomplete="off" aria-describedby="inbound-rule inventory-error">
                 </div>
               </div>
               <p id="inbound-rule" class="inbound-rule"></p>
