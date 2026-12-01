@@ -1,0 +1,85 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from retail_forecast.data import FIELDS, clean_invoice_lines, prepare_data, read_availability, read_workbook
+from retail_forecast.pipeline import read_inventory
+
+
+def sales_line(date, invoice="123456", sku="11111", units=6, price=2, description="Canvas bag"):
+    return dict(zip(("date", "invoice", "sku", "units", "price", "description"),
+                    (date, invoice, sku, units, price, description)))
+
+
+def test_rejects_returns_adjustments_and_invalid_prices():
+    raw = pd.DataFrame([
+        sales_line("2020-01-06"),
+        sales_line("2020-01-06", invoice="C123456"),
+        sales_line("2020-01-06", units=-1),
+        sales_line("2020-01-06", sku="POST"),
+        sales_line("2020-01-06", units=0.5),
+        sales_line("2020-01-06", price=0),
+        sales_line("2020-01-06", price=1_001),
+        sales_line("2020-01-06", price=np.nan),
+        sales_line("not a date"),
+    ])
+    sales, audit = clean_invoice_lines(raw)
+    assert sales["units"].tolist() == [6]
+    assert audit["cancellation_or_return"] == 2
+    assert audit["non_merchandise_code"] == 1
+    assert audit["invalid_quantity"] == 1
+    assert audit["invalid_price"] == 3
+    assert audit["invalid_date"] == 1
+    assert audit["raw_rows"] == 9
+
+
+def test_only_one_multiset_of_overlap_rows_is_retained(monkeypatch):
+    def row(date, quantity):
+        return [123456, "11111", "Canvas bag", quantity, pd.Timestamp(date), 2]
+    first = pd.DataFrame([
+        row("2010-11-30", 1), row("2010-12-01", 2), row("2010-12-01", 2),
+    ], columns=FIELDS)
+    second = pd.DataFrame([
+        row("2010-12-01", 2), row("2010-12-01", 2), row("2010-12-02", 5),
+    ], columns=FIELDS)
+    monkeypatch.setattr(pd, "read_excel", lambda *args, **kwargs: {"Year 2009-2010": first, "Year 2010-2011": second})
+    raw = read_workbook(None)
+    assert raw["units"].tolist() == [1, 2, 2, 5]
+    assert raw.attrs["overlap_rows_removed"] == 2
+
+
+def test_cohort_freeze_and_confirmed_availability(tmp_path):
+    weeks = pd.date_range("2020-01-06", periods=40, freq="W-MON")
+    rows = [sales_line(week) for week in weeks]
+    rows += [sales_line(week, sku="22222") for week in weeks[::3]]
+    rows += [sales_line(week, sku="33333", units=20_000) for week in weeks[-8:]]
+    rows.append(sales_line(weeks[-1] + pd.Timedelta(days=6), sku="11111", units=250))
+    raw = pd.DataFrame(rows)
+    result = prepare_data(raw, calibration_weeks=4, test_weeks=4)
+    assert set(result.catalog["sku"]) == {"11111", "22222"}
+    assert result.catalog.set_index("sku").loc["22222", "segment"] == "intermittent"
+    intermittent = result.panel.loc[result.panel["sku"] == "22222"]
+    assert intermittent["zero_sales_run_weeks"].max() == 2
+    assert len(result.panel) == 80
+    path = tmp_path / "availability.csv"
+    path.write_text("sku,week\n11111,2020-02-03\n")
+    known = read_availability(path)
+    screened = prepare_data(raw, calibration_weeks=4, test_weeks=4, availability=known)
+    assert set(screened.panel["sku"]) == {"22222"}
+    assert screened.audit["quarantined_skus"] == 1
+
+
+def test_inventory_is_integer_unique_and_normalized(tmp_path):
+    path = tmp_path / "stock.csv"
+    path.write_text("sku,on_hand,on_order\n12345b,0,24\n")
+    assert read_inventory(path).iloc[0].to_dict() == {"sku": "12345B", "on_hand": 0, "on_order": 24}
+    path.write_text("sku,on_hand,on_order\n12345,0,2.3\n")
+    with pytest.raises(ValueError, match="whole units"):
+        read_inventory(path)
+
+
+def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):
+    panel = pd.DataFrame({"sku": ["11111"], "week": [pd.Timestamp("2020-01-06")], "units": [6]})
+    path = tmp_path / "weekly_sales.parquet"
+    panel.to_parquet(path, index=False)
+    pd.testing.assert_frame_equal(pd.read_parquet(path), panel)

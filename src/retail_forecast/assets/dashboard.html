@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Review weekly SKU forecasts, replenishment recommendations, and policy backtests.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Retail replenishment | Buying dashboard</title>
+  <style>$styles</style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#main"><span class="brand-mark" aria-hidden="true"></span> Retail Forecast</a>
+      <nav aria-label="Dashboard sections">
+        <a href="#planning">SKU planning</a>
+        <a href="#policies">Policy comparison</a>
+        <a href="#evaluation">Forecast accuracy</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <div class="intro">
+      <div>
+        <h1>Retail replenishment</h1>
+        <p>Review weekly demand estimates and suggested orders by SKU.</p>
+      </div>
+      <dl class="snapshot">
+        <div><dt>Forecast week</dt><dd id="forecast-week"></dd></div>
+        <div><dt>Modeled SKUs</dt><dd id="sku-count"></dd></div>
+      </dl>
+    </div>
+    <noscript><p class="notice">Enable JavaScript to explore the forecast data embedded in this file.</p></noscript>
+    <p class="notice" id="missing-data" hidden>No forecast snapshot was included in this export.</p>
+    <section id="planning" hidden aria-labelledby="planning-title">
+      <div class="section-heading">
+        <h2 id="planning-title">SKU planning</h2>
+        <p id="planning-notice"></p>
+      </div>
+      <div class="panel sku-controls">
+        <div>
+          <label for="sku-search">Search catalog</label>
+          <input id="sku-search" type="search" placeholder="SKU or product name" autocomplete="off">
+        </div>
+        <div>
+          <label for="sku-select">Select product</label>
+          <select id="sku-select"></select>
+        </div>
+        <p class="visually-hidden" id="search-status" role="status"></p>
+      </div>
+      <p class="notice" id="no-matches" hidden>No products match your search.</p>
+      <div id="sku-detail">
+        <div class="product-heading">
+          <div>
+            <p class="sku-id" id="product-id"></p>
+            <h3 id="product-name"></h3>
+          </div>
+          <span class="segment" id="product-segment"></span>
+        </div>
+        <div class="planning-grid">
+          <article class="panel forecast-panel" aria-labelledby="demand-heading">
+            <div class="card-heading">
+              <div>
+                <h4 id="demand-heading">Weekly sales and demand forecast</h4>
+                <p id="history-range"></p>
+              </div>
+              <dl class="forecast-summary">
+                <div><dt>Point forecast</dt><dd id="point-value"></dd></div>
+                <div><dt id="interval-label">Prediction interval</dt><dd id="interval-value"></dd></div>
+              </dl>
+            </div>
+            <div class="legend"><span><i class="mark history-mark"></i> Observed sales</span><span><i class="mark forecast-mark"></i> Point forecast</span><span><i class="mark interval-mark"></i> Prediction interval</span></div>
+            <div class="chart" id="demand-chart"></div>
+            <details>
+              <summary>View values</summary>
+              <div class="table-scroll">
+                <table>
+                  <caption class="visually-hidden">Observed sales and forecast by week</caption>
+                  <thead><tr><th scope="col">Week starting</th><th scope="col">Observed units</th><th scope="col">Forecast units</th><th scope="col">Interval (units)</th></tr></thead>
+                  <tbody id="history-table"></tbody>
+                </table>
+              </div>
+            </details>
+          </article>
+          <article class="panel order-panel" aria-labelledby="order-heading">
+            <h4 id="order-heading">Suggested purchase order</h4>
+            <p class="order-quantity"><strong id="order-quantity"></strong> <span>units</span></p>
+            <dl class="order-inputs">
+              <div><dt>On hand</dt><dd id="on-hand"></dd></div>
+              <div><dt>On order</dt><dd id="on-order"></dd></div>
+              <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
+              <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
+            </dl>
+            <p id="inventory-source" class="order-note"></p>
+          </article>
+        </div>
+      </div>
+    </section>
+    <section id="policies" hidden aria-labelledby="policy-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="policy-title">Replenishment trade-offs</h2>
+          <p id="policy-period"></p>
+        </div>
+        <p class="assumptions" id="policy-assumptions"></p>
+      </div>
+      <div class="panel policy-panel">
+        <div class="card-heading">
+          <div>
+            <h3>Holding cost vs. unfilled demand</h3>
+            <p>Each point is a policy evaluated over the same historical weeks.</p>
+          </div>
+        </div>
+        <div class="legend"><span><i class="mark frontier-mark"></i> Efficient forecasts</span><span><i class="mark other-mark"></i> Other forecasts</span><span><i class="mark baseline-mark"></i> Last 4 weeks baseline</span></div>
+        <div class="chart" id="policy-chart"></div>
+        <p id="policy-highlight" class="policy-note"></p>
+        <div class="table-scroll">
+          <table>
+            <caption class="visually-hidden">Simulated outcomes by replenishment policy</caption>
+            <thead><tr><th scope="col">Policy</th><th scope="col">Forecast target</th><th scope="col">Stockout weeks</th><th scope="col">Lost units</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>
+            <tbody id="policy-table"></tbody>
+          </table>
+        </div>
+        <p class="small-note">Stockout weeks are the share of SKU-weeks with an unfilled unit. Lost units are shown as a share of observed unit demand. Targets specify a demand quantile, while achieved service is measured in the simulation.</p>
+      </div>
+    </section>
+    <section id="evaluation" hidden aria-labelledby="evaluation-title">
+      <div class="section-heading">
+        <div><h2 id="evaluation-title">Forecast accuracy</h2><p id="evaluation-period"></p></div>
+        <div class="segment-control">
+          <label for="evaluation-segment">Demand segment</label>
+          <select id="evaluation-segment"></select>
+        </div>
+      </div>
+      <div class="panel evaluation-panel">
+        <div class="table-scroll">
+          <table>
+            <caption class="visually-hidden">Rolling backtest metrics for the selected demand segment</caption>
+            <thead><tr><th scope="col">Model</th><th scope="col">SKU-weeks</th><th scope="col">WAPE</th><th scope="col">MASE</th><th scope="col">Coverage</th><th scope="col">Mean interval width</th></tr></thead>
+            <tbody id="evaluation-table"></tbody>
+          </table>
+        </div>
+        <p class="small-note" id="metric-note"></p>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="footer-inner">
+      <p id="data-credit">Adapted from <a href="https://doi.org/10.24432/C5CG6D">Chen, D. (2012), Online Retail II</a>, UCI Machine Learning Repository. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+      <p>Historical sales are a demand proxy. Inventory policy results are simulated.</p>
+    </div>
+  </footer>
+  <script id="run-data" type="application/json">$payload</script>
+  <script>$behavior</script>
+</body>
+</html>

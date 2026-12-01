@@ -1,0 +1,121 @@
+# Methodology and data contract
+
+## Weekly panel
+
+Online Retail II covers transactions from December 2009 to December 2011. The batch
+checks that the two sheets contain the same multiset of rows in their overlapping
+timestamp range across the six columns it reads, then retains the later sheet's
+copy. Same-sheet repeated rows are preserved. Customer IDs and countries are
+never read into the analysis. The ZIP is pinned by SHA-256.
+
+Invoice IDs must be six digits and merchandise codes five digits with up to
+four letters. The ordered rejection rules remove invalid timestamps, cancellation
+invoices and negative units, administrative codes, invalid or fractional
+quantities, and nonfinite prices or prices outside (GBP 0, GBP 1,000]. The cutoff
+is a data-screening assumption. Large positive orders can represent wholesale
+demand and are retained. Sales aggregate across all recorded countries and use
+the invoice's local timestamp. The first and last incomplete calendar weeks
+are left out. Data collection beginning or ending midweek does not establish a
+whole-week target.
+
+The calendar is split into an initial training window, 16 calibration weeks
+and 16 held-out weeks by default. A SKU qualifies if it appears in the first
+eight full weeks and has at least six positive-sales weeks by the end of initial
+training. The three disjoint segments use the initial window only.
+
+- **Intermittent** has sales in at most half of training weeks.
+- **High volume** covers the top fifth by units among the remaining SKUs.
+- **Long tail** covers the remaining regular sellers.
+
+The default retains the highest-volume 80 high-volume items and uses equally
+spaced ranks along the training-volume distribution for the other two groups
+if there are more than 80 candidates. A deterministic SKU sort resolves ties.
+The panel then uses a common weekly grid with absent positive sales recorded
+as zero. `zero_sales_run_weeks` gives the trailing run length, including the
+current row. Two or more causes can coexist in a long zero-sales spell. The
+source offers no way to distinguish stockouts, closures, discontinuation, or
+zero demand from those spell lengths. A supplied confirmed-unavailability CSV
+quarantines the entire affected SKU after cohort selection, so censored periods
+do not train or score the model. Conditioning on that availability screen
+can change the benchmark population and comparisons.
+
+## Forecast and uncertainty
+
+A Monday-dated forecast is issued before demand in that week. Models refit or
+update from completed weeks. The seasonal naive benchmark copies the sale 52
+weeks earlier with a trailing-four-week mean for insufficient seasonal history.
+Simple exponential smoothing uses a fixed smoothing weight of 0.30. The pooled
+histogram gradient booster estimates a nonnegative Poisson mean from recent
+lags, rolling summaries, and cyclical calendar position. The candidate with
+lowest weekly calibration WAPE is used for orders and the API. The held-out
+weeks are used for evaluation, with each observed week subsequently available
+to later origins. See the [rolling-origin and forecast accuracy methods in
+Forecasting: Principles and Practice](https://otexts.com/fpp3/toolbox.html)
+and the [scikit-learn estimator reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html).
+
+For each candidate, calculate each available earlier out-of-sample absolute
+weekly forecast error and divide it by the associated SKU's trailing 13-week
+mean, floored at one unit. At a new origin, pool these normalized errors from
+the most recent calibration-length window of completed origins within the demand
+segment. Use the all-SKU pool if the segment has fewer than 20 values.
+The nominal 90% interval uses the sorted score at rank
+`ceil(0.90 * (n + 1))` times the current SKU scale, added to and subtracted from the
+point forecast with a lower bound of zero. If that rank exceeds the pool size,
+the interval is unavailable. The finite-sample rank follows split conformal
+calibration. Here the forecast errors are dependent across time and SKUs and the
+models update between origins, so coverage is assessed empirically.
+See [A Gentle Introduction to Conformal Prediction](https://arxiv.org/abs/2107.07511)
+for the standard rank and exchangeability assumptions.
+
+For replenishment, the target is the **sum** of sales over `lead_weeks + 1` weeks.
+The selected method supplies a cumulative point forecast. Exponential smoothing
+projects its level over the horizon, seasonal naive sums the aligned historical
+weeks, and the booster can fit the cumulative target directly with eligible
+historical labels. Signed cumulative residuals use the same segment pooling
+and rescale by horizon times the recent weekly mean (floored at one).
+An origin contributes a residual only once the **last** week in its cumulative
+window has finished. Each policy takes the empirical residual quantile at
+rank `ceil(q * n)`, adds it back to the cumulative point forecast, and floors at
+zero. The procedure calibrates a cumulative sales target directly and can retain
+the impact of dependence within the horizon. Calibration counts and pool names
+are available on forecast rows. The audit reports hit rates and pinball loss
+for each quantile by segment and overall on fully observed test windows.
+
+| Metric | Definition |
+| --- | --- |
+| WAPE | Sum of absolute errors divided by sum of observed units. |
+| MASE | Mean absolute error after scaling each observation by its SKU's mean absolute lag-one change in initial training. |
+| Coverage | Share of eligible realized values within the reported inclusive bounds. |
+| Mean width | Arithmetic mean of upper minus lower, in units. |
+| Below / above | Share of eligible values below or above the corresponding endpoint. |
+
+WAPE is undefined when summed actuals are zero. Constant training series have
+no MASE scale. `n_mase` and `n_intervals` are the effective denominators for MASE
+and interval evaluation. A null represents an unavailable metric. See [Hyndman
+and Koehler (2006)](https://doi.org/10.1016/j.ijforecast.2006.03.001) for MASE.
+
+## Weekly buying replay
+
+All seven policies share the same observed SKU-weeks, opening on-hand, empty
+pipeline and whole-week supplier lead time. The common opening stock equals
+the baseline's first protection target. A review receives due orders, counts
+the remaining eligible pipeline in the inventory position, places the new
+order, then realizes the week's sales. Excess demand becomes lost sales. Ending
+inventory incurs one week of holding cost. Future orders and residual inventory
+are reported at the end without a terminal charge or salvage credit.
+
+The baseline target is the previous four weeks' average times the protection
+horizon, rounded up. The forecast target is a cumulative demand quantile rounded
+up. This periodic order-up-to rule sets both the reorder threshold and target
+stock to that quantity. The order is `max(0, target - on_hand - on_order)`.
+For the current snapshot, an assumed on-hand value is the rounded-up prior
+four-week mean with zero inbound units. A provided inventory CSV or both API
+query counts replaces that assumption for the selected item.
+
+Stockout rate is stockout SKU-weeks divided by all replay SKU-weeks. Unmet
+unit rate is unmet units divided by total observed sales replayed. The policy
+frontier flags any tested point with no other point having both less or equal
+holding cost and less or equal unmet units, with at least one strictly lower.
+The default Q85 is specified before looking at held-out results. The tested
+grid supports scenario comparisons. A retailer should use its own costs,
+supplier constraints, and a fresh observation period to select a policy.
