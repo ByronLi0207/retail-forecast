@@ -34,7 +34,9 @@ def test_inventory_override_validates_and_preserves_the_saved_snapshot(tmp_path)
         assert client.get(item_url).json()["hold_reasons"] == ["unverified_snapshot"]
         override = client.get(item_url, params={"on_hand": 30, "on_order": 50})
         assert override.json()["order_quantity"] == 40
-        assert override.json()["inventory_source"] == "provided"
+        assert override.json()["inventory_source"] == "scenario"
+        assert override.json()["saved_inventory_source"] == "assumed"
+        assert override.json()["saved_inventory_as_of"] is None
         assert override.json()["order_status"] == "hold" and "what_if" in override.json()["hold_reasons"]
         assert override.json()["order_ready_quantity"] is None
         assert client.get(item_url, params={"on_hand": 0, "on_order": 1_800_000_000}).status_code == 200

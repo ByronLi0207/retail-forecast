@@ -155,3 +155,14 @@ def test_one_sku_minimum_origin_counts_track_settlement_and_window():
 
     no_protection = result.current.loc[~result.current["model"].isin((result.model, "trailing_mean"))]
     assert no_protection["protection_calibration_weeks"].isna().all()
+
+
+def test_direct_forecast_segments_high_volume_at_top_fifth():
+    panel = pd.DataFrame([
+        (f"SKU{number}", week, number + 1)
+        for week in pd.date_range("2025-01-06", periods=32, freq="W-MON")
+        for number in range(5)
+    ], columns=["sku", "week", "units"])
+    result = run_forecast(panel, calibration_weeks=8, test_weeks=4)
+    high_volume = result.current.query("model == 'trailing_mean' and segment == 'high_volume'")
+    assert high_volume["sku"].tolist() == ["SKU4"]

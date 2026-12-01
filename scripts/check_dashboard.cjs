@@ -3,6 +3,17 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 
+const statusLabels = {
+  hold: "On hold",
+  no_order: "No order needed",
+  scenario_ready: "Historical scenario",
+  ready_for_approval: "Ready for approval",
+};
+
+function displayQuantity(quantity) {
+  return quantity === null ? "\u2014" : quantity.toLocaleString("en-GB");
+}
+
 async function checkDashboard(browser, file) {
   const page = await browser.newPage({ locale: "en-GB" });
   try {
@@ -21,8 +32,8 @@ async function checkDashboard(browser, file) {
     const initialCount = await products.count();
     assert.equal(initialCount, snapshot.skus.length);
     assert.ok(initialCount > 1);
-    const readyCandidate = snapshot.skus.find(item => item.order_status === "ready_for_approval" && item.order_ready_quantity > 0);
-    const sku = readyCandidate?.sku ?? await products.last().getAttribute("value");
+    const queueCandidate = snapshot.skus.find(item => ["scenario_ready", "ready_for_approval"].includes(item.order_status));
+    const sku = queueCandidate?.sku ?? await products.last().getAttribute("value");
     await search.fill(sku);
     const filteredCount = await products.count();
     assert.ok(filteredCount > 0 && filteredCount < initialCount, "Search narrows the catalog");
@@ -33,14 +44,21 @@ async function checkDashboard(browser, file) {
     const selected = snapshot.skus.find(item => item.sku === sku);
     const order = page.locator("#order-quantity");
     const ready = page.locator("#order-ready-quantity");
+    const scenario = page.locator("#scenario-quantity");
     const status = page.locator("#order-status");
     const reasons = page.locator("#hold-reasons");
+    const savedSource = page.locator("#inventory-source");
+    const inputSource = page.locator("#inventory-input-source");
     const snapshotOrder = await order.textContent();
     const snapshotReady = await ready.textContent();
+    const snapshotScenario = await scenario.textContent();
     const snapshotReasons = await reasons.textContent();
     assert.equal(await status.getAttribute("data-status"), selected.order_status);
-    const readyQuantity = selected.order_ready_quantity;
-    assert.equal(snapshotReady, readyQuantity === null ? "\u2014" : readyQuantity.toLocaleString("en-GB"));
+    assert.equal(await status.textContent(), statusLabels[selected.order_status]);
+    assert.equal(snapshotReady, displayQuantity(selected.order_ready_quantity));
+    assert.equal(snapshotScenario, displayQuantity(selected.scenario_quantity));
+    assert.equal(await savedSource.getAttribute("data-source"), selected.inventory_source);
+    assert.equal(await inputSource.getAttribute("data-source"), selected.inventory_source);
     const cutoff = await page.locator("#inbound-rule").textContent();
     assert.ok(cutoff.includes(snapshot.summary.forecast_week));
     assert.ok(cutoff.includes(snapshot.summary.protection_end_exclusive));
@@ -54,7 +72,10 @@ async function checkDashboard(browser, file) {
     assert.equal(await order.textContent(), await page.locator("#target-stock").textContent());
     assert.equal(await status.getAttribute("data-status"), "hold");
     assert.match(await reasons.textContent(), /what-if inventory/i);
-    assert.equal(await ready.textContent(), "\u2014");
+    assert.equal(await ready.textContent(), displayQuantity(null));
+    assert.equal(await scenario.textContent(), displayQuantity(null));
+    assert.equal(await savedSource.getAttribute("data-source"), selected.inventory_source);
+    assert.equal(await inputSource.getAttribute("data-source"), "scenario");
     await inbound.fill("3999999996");
     assert.notEqual(await inbound.getAttribute("aria-invalid"), "true");
     assert.equal(await order.textContent(), "0");
@@ -70,14 +91,25 @@ async function checkDashboard(browser, file) {
     await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
     assert.equal(await order.textContent(), snapshotOrder);
     assert.equal(await ready.textContent(), snapshotReady);
+    assert.equal(await scenario.textContent(), snapshotScenario);
     assert.equal(await status.getAttribute("data-status"), selected.order_status);
     assert.equal(await reasons.textContent(), snapshotReasons);
+    assert.equal(await inputSource.getAttribute("data-source"), selected.inventory_source);
 
     await search.fill("zzz-no-such-stock-code-zzz");
     assert.equal(await products.count(), 0);
     assert.ok(await page.getByText("No products match your search.").isVisible());
     await search.clear();
     assert.equal(await products.count(), initialCount);
+    const noOrder = snapshot.skus.find(item => item.order_status === "no_order");
+    if (noOrder) {
+      await picker.selectOption(noOrder.sku);
+      assert.equal(await status.getAttribute("data-status"), "no_order");
+      assert.equal(await status.textContent(), statusLabels.no_order);
+      assert.equal(await order.textContent(), "0");
+      assert.equal(await ready.textContent(), displayQuantity(null));
+      assert.equal(await scenario.textContent(), displayQuantity(null));
+    }
 
     const segment = page.getByRole("combobox", { name: "Demand segment" });
     const metrics = page.locator("#evaluation-table tr");
@@ -88,7 +120,7 @@ async function checkDashboard(browser, file) {
     assert.equal(await page.locator("#policy-table tr").count(), snapshot.policies.length);
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
-    console.log(`${file}: verified ${initialCount} offline SKU options, search, approval holds, inventory bounds and segments.`);
+    console.log(`${file}: verified ${initialCount} offline SKU options, search, order states, stock provenance and segments.`);
   } finally {
     await page.close();
   }

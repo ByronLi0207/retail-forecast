@@ -24,11 +24,12 @@
     <div class="intro">
       <div>
         <h1>Retail replenishment</h1>
-        <p>Review weekly demand estimates and suggested orders by SKU.</p>
+        <p>Review forecasts of weekly observed sales and replenishment quantities by SKU.</p>
       </div>
       <dl class="snapshot">
         <div><dt>Forecast week</dt><dd id="forecast-week"></dd></div>
         <div><dt>Modeled SKUs</dt><dd id="sku-count"></dd></div>
+        <div id="run-mode-group" hidden><dt>Run mode</dt><dd id="run-mode"></dd></div>
       </dl>
     </div>
     <noscript><p class="notice">Enable JavaScript to explore the forecast data embedded in this file.</p></noscript>
@@ -65,7 +66,7 @@
           <article class="panel forecast-panel" aria-labelledby="demand-heading">
             <div class="card-heading">
               <div>
-                <h4 id="demand-heading">Weekly sales and demand forecast</h4>
+                <h4 id="demand-heading">Weekly forecast of observed sales</h4>
                 <p id="history-range"></p>
               </div>
               <dl class="forecast-summary">
@@ -101,6 +102,7 @@
               <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
               <div><dt>For approval</dt><dd id="order-ready-quantity"></dd></div>
+              <div id="scenario-quantity-group" hidden><dt>Scenario only</dt><dd id="scenario-quantity"></dd></div>
             </dl>
             <div class="inventory-controls" role="group" aria-labelledby="inventory-heading">
               <div class="inventory-heading">
@@ -120,6 +122,7 @@
               <p id="inbound-rule" class="inbound-rule"></p>
               <p id="inventory-error" class="inventory-error" role="status"></p>
             </div>
+            <p id="inventory-input-source" class="order-note" hidden></p>
             <p id="inventory-source" class="order-note"></p>
           </article>
         </div>
@@ -134,29 +137,31 @@
         <p class="assumptions" id="policy-assumptions"></p>
       </div>
       <dl class="policy-decisions" id="policy-decisions" aria-label="Policy decision comparison"></dl>
+      <p id="policy-highlight" class="policy-note"></p>
       <div class="panel policy-panel">
         <div class="card-heading">
           <div>
-            <h3>Holding cost vs. unfilled demand</h3>
-            <p>Each point is a policy evaluated over the same historical weeks.</p>
+            <h3>Holding cost vs. simulated unmet sales units</h3>
+            <p>All policies replay the same observed sales and opening stock.</p>
           </div>
         </div>
         <div class="legend">
           <span><i class="mark forecast-mark"></i> Forecast policy</span>
           <span id="buffered-legend" hidden><i class="mark buffered-mark"></i> Buffered 4-week baseline</span>
           <span><i class="mark baseline-mark"></i> Unbuffered 4-week baseline</span>
+          <span id="matched-legend" hidden><i class="mark matched-mark"></i> Matched Q85</span>
           <span id="frontier-legend" hidden><i class="mark frontier-mark"></i> Efficient frontier</span>
         </div>
         <div class="chart" id="policy-chart"></div>
-        <p id="policy-highlight" class="policy-note"></p>
+        <p id="policy-sensitivity" class="policy-note"></p>
         <div class="table-scroll">
           <table>
             <caption class="visually-hidden">Simulated outcomes by replenishment policy</caption>
-            <thead><tr><th scope="col">Policy</th><th scope="col">Protection target</th><th scope="col">Stockout weeks</th><th scope="col">Lost units</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>
+            <thead><tr><th scope="col">Policy</th><th scope="col">Protection target</th><th scope="col">Stockout weeks</th><th scope="col">Simulated unmet sales units (%)</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>
             <tbody id="policy-table"></tbody>
           </table>
         </div>
-        <p class="small-note">Stockout weeks are the share of SKU-weeks with an unfilled unit. Lost units are shown as a share of observed unit demand. Targets specify a demand quantile, while achieved service is measured in the simulation.</p>
+        <p class="small-note">Stockout weeks are the share of SKU-weeks with simulated unmet sales. Unit rates divide simulated unmet sales units by observed sales units. Protection targets are quantiles of observed sales.</p>
       </div>
     </section>
     <section id="evaluation" hidden aria-labelledby="evaluation-title">
@@ -183,7 +188,7 @@
     <div class="footer-inner">
       <p id="data-credit" hidden>Adapted from <a href="https://doi.org/10.24432/C5CG6D">Chen, D. (2012), Online Retail II</a>, UCI Machine Learning Repository. <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
       <p id="data-source" hidden></p>
-      <p>Historical sales are a demand proxy. Inventory policy results are simulated.</p>
+      <p>Forecasts use observed sales. Replays simulate inventory against those sales.</p>
     </div>
   </footer>
   <script id="run-data" type="application/json">$payload</script>

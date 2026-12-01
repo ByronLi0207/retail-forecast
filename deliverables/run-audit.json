@@ -499,14 +499,17 @@
     "inbound_rows": 0,
     "eligible_inbound_units": 0,
     "inbound_units_after_protection": 0,
+    "receipt_source": "unverified",
     "unmatched_rows": 0
   },
   "pilot_input_sha256": {},
   "order_review": {
+    "run_mode": "historical",
     "zero_sales_weeks_threshold": 8,
     "skus_requiring_review": 62,
     "minimum_protection_origins": 4,
     "skus_held": 240,
-    "rows_ready_for_approval": 0
+    "rows_ready_for_approval": 0,
+    "scenario_queue_rows": 0
   }
 }

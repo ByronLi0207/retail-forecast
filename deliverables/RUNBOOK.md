@@ -46,7 +46,8 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 | --- | --- |
 | `index.html` | Open in a browser for model comparisons, the holding cost versus lost-units frontier, dated SKU history, and order recommendations. |
 | `purchase_plan.csv` | Check method, inventory date, eligible receipts, activity, calculation, approval status and hold reasons. |
-| `order_ready.csv` | Review the dated queue of positive quantities eligible for human approval. The file may contain only its header. |
+| `order_ready.csv` | Review positive quantities from a successful current-week live build. Check the review week before using a saved file. |
+| `scenario_queue.csv` | Inspect eligible positive quantities for historical or synthetic exercises. |
 | `stock_exclusions.csv` | Reconcile inventory and inbound rows outside the modeled cohort. The record gives SKU, source, week and reason. |
 | `cohort_exclusions.csv` | Check each excluded SKU and its reason. Reasons cover too few positive training weeks, first sales after the early training window, the segment cap and confirmed unavailability. |
 | `policy_frontier.csv` | Compare the plain four-week mean with its six buffered quantiles and the selected forecasting model's six buffered quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
@@ -62,7 +63,7 @@ Start the frontier review with both lost-unit rate and holding cost. The lost-un
 
 ## Supply inventory and availability inputs
 
-Supply `--inventory` with exactly `sku,as_of,on_hand`. Each SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply `--inbound` with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Per-row quantities are nonnegative whole units of up to nine digits. The batch rejects undated stock and receipts due on or before review. For a full inventory upload, reconcile extra rows in `stock_exclusions.csv`. Inbound for each modeled SKU needs a dated stock row.
+Supply `--inventory` with exactly `sku,as_of,on_hand`. Each SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply the complete `--inbound` ledger with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Per-row quantities are nonnegative whole units of up to nine digits. Use `--no-open-receipts` only if the dated stock has zero outstanding receipts. Omission of both inputs holds the order. The batch rejects undated stock and receipts due on or before review. For a full inventory upload, reconcile extra rows in `stock_exclusions.csv`. Inbound for each modeled SKU needs a dated stock row.
 
 Only inbound due strictly after review and strictly before the exclusive protection end reduces the suggested order. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
 
@@ -77,7 +78,7 @@ uv run --locked retail-forecast run \
 
 For that example, the review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the exclusive cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week.
 
-Use `order_ready.csv` as the queue for a buyer to review and approve. It contains positive quantities from plans with dated provided stock, no activity hold, and sufficient protection calibration. The selected policy needs at least four distinct settled forecast origins. For `n` residuals at target probability `q`, the finite-sample rank `ceil((n + 1) * q)` must fit within the pool. This is an evidence floor for the purchasing export. The advisory calculation remains visible when the evidence floor fails. Before approving an order, confirm supplier timing, availability, pack sizes and minimums.
+The historical example writes `PANTRY-LG,2024-12-30,361` to `scenario_queue.csv`. The eligibility rule requires dated stock, verified receipts, no activity hold and sufficient protection calibration. The selected policy needs at least four distinct settled origins. For `n` residuals at target probability `q`, the rank `ceil((n + 1) * q)` must fit within the pool. The advisory calculation remains visible when a check fails. An eligible zero calculation is labeled No order needed and is absent from both exports.
 
 The source records observed transactions. A zero-sales week has unknown availability unless it is independently verified. Enter confirmed unavailable SKU-weeks in a separate CSV with exactly `sku,week`. Use known sales SKUs and Mondays within the full sales calendar. The batch names unrecognized codes or dates outside that calendar. The whole-calendar exclusion is recorded as retrospective in the audit. Check `preparation.quarantined_skus` and compare scenarios with the same cohort.
 
@@ -88,6 +89,43 @@ uv run --locked retail-forecast run \
 ```
 
 Keep inventory files, internal availability files, and derived custom snapshots in the buyer's approved workspace. Publish the source-only demo dashboard.
+
+## Run the current week's approval queue
+
+Use `--live` only with retailer sales through the latest completed Monday-to-Sunday week. The next forecast must be the Monday of the host's current local week. Dated stock must be for that same review date. The command rejects stale or future sales and checks the date again before publication. The API also holds approval quantities if the saved live snapshot expires.
+
+```bash
+uv run --locked retail-forecast run --live \
+  --weekly-sales inputs/current-sales.csv --output build-live \
+  --inventory inputs/current-stock.csv --inbound inputs/open-receipts.csv
+```
+
+Buyer approval follows a successful current-week generation. Check the `review_week` field if a CSV was saved earlier. Confirm supplier timing, availability, pack sizes and minimums before placing an order.
+
+## Freeze and evaluate an unseen retailer block
+
+Prepare a historical sales file with the usual `sku,week,units` schema. For this protocol, prepare separate availability ledgers with `sku,week,status` and an explicit `available` or `unavailable` status. Every modeled SKU-week needs verified coverage. A censored frozen-cohort block stops evaluation so results keep the original cohort.
+
+Before opening the later sales file, set costs and the candidate policy. Preserve the printed manifest fingerprint in a dated validation record. The example freezes both policy families at Q85 with the buffered mean as candidate.
+
+```bash
+mkdir -p build-validation
+uv run --locked python scripts/prospective_pilot.py freeze \
+  --history inputs/history.csv --history-availability inputs/history-availability.csv \
+  --manifest build-validation/pilot.json --policy buffered_baseline --service-quantile 0.85
+```
+
+After the frozen block has closed, set `PILOT_FINGERPRINT` to the retained digest and evaluate the separate sales and availability files.
+
+```bash
+uv run --locked python scripts/prospective_pilot.py evaluate \
+  --manifest build-validation/pilot.json --fingerprint "$PILOT_FINGERPRINT" \
+  --history inputs/history.csv --history-availability inputs/history-availability.csv \
+  --holdout inputs/holdout.csv --holdout-availability inputs/holdout-availability.csv \
+  --output build-validation/results.json
+```
+
+The manifest and results are new files for each validation. Evaluation checks the frozen code, dependency versions and history hashes. Compare the paired weekly WAPE, protection-window pinball loss, simulated unmet sales units and modeled cost. Public project evidence exercises this protocol with synthetic data.
 
 ## Serve the buying snapshot
 
@@ -107,7 +145,7 @@ curl -fsS "http://127.0.0.1:8000/v1/skus/$sku?on_hand=24&on_order=12"
 
 The API reloads a successfully replaced snapshot at the same path. Start it with a different path to serve a separate scenario. The static dashboard opens directly from `build/index.html`. The published-demo entry point is `docs/index.html` and can be hosted on GitHub Pages as static content.
 
-In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. The on-hand limit is 999,999,999 and the inbound limit is 3,999,999,996, the maximum over four eligible receipt weeks. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API supports the same what-if calculation through the two query counts. Both interfaces keep a stock override on hold for approval and retain the activity review information.
+In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. The on-hand limit is 999,999,999 and the inbound limit is 3,999,999,996, the maximum over four eligible receipt weeks. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API marks overrides as scenario inventory and retains the saved source, stock date and activity review information. Both interfaces hold what-if quantities.
 
 ## Run the same snapshot in Docker
 

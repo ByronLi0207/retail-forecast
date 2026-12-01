@@ -227,6 +227,8 @@ select {
   white-space: nowrap;
 }
 .order-quantity .approval-status[data-status="ready_for_approval"] { background: var(--mint); color: var(--deep); }
+.order-quantity .approval-status[data-status="scenario_ready"] { background: #e6dbf5; color: #3f285f; }
+.order-quantity .approval-status[data-status="no_order"] { background: #dce9e4; color: var(--deep); }
 .hold-reasons { color: #ffe2be; font-size: .84rem; margin-top: .35rem; }
 .order-targets {
   display: grid;
@@ -281,6 +283,7 @@ select {
 .interval-mark { border: 1px solid #72ac95; border-radius: .15rem; background: #c1e6d7; }
 .buffered-mark { background: var(--purple); border-radius: .12rem; }
 .baseline-mark { background: var(--gold); border-radius: .08rem; transform: rotate(45deg); }
+.matched-mark { border: 1px dashed var(--green); }
 .frontier-mark { width: .9rem; height: 0; border-top: 2px dashed var(--frontier); border-radius: 0; }
 .chart { margin-top: .45rem; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }

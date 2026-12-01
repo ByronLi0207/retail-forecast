@@ -57,6 +57,39 @@ def test_readme_comparison_rejects_stale_headline_wape():
         compare(stale, data, calendar)
 
 
+@pytest.mark.parametrize("run_mode", ["historical", "live"])
+def test_approval_check_matches_only_positive_rows_to_the_correct_queue(run_mode):
+    approval_rows = runpy.run_path(str(SCRIPTS / "check_outputs.py"))["approval_rows"]
+    historical = run_mode == "historical"
+    snapshot = {
+        "summary": {
+            "run_mode": run_mode, "forecast_week": "2024-12-30", "service_quantile": 0.85,
+            "minimum_protection_origins": 6,
+        },
+        "skus": [
+            {
+                "sku": "A", "inventory_source": "provided", "inventory_as_of": "2024-12-30",
+                "receipt_source": "provided", "review_required": False, "protection_calibration_n": 10,
+                "protection_calibration_weeks": 8, "hold_reasons": [], "order_quantity": 7,
+                "order_status": "scenario_ready" if historical else "ready_for_approval",
+                "order_ready_quantity": None if historical else 7, "scenario_quantity": 7 if historical else None,
+            },
+        ],
+    }
+    positive = snapshot["skus"][0]
+    snapshot["skus"].append({
+        **positive, "sku": "B", "order_quantity": 0, "order_status": "no_order", "order_ready_quantity": None,
+        "scenario_quantity": None,
+    })
+    ready, scenarios = approval_rows(snapshot)
+    record = {"sku": "A", "review_week": "2024-12-30"}
+    assert ready == ([] if historical else [{**record, "order_ready_quantity": 7}])
+    assert scenarios == ([{**record, "scenario_quantity": 7}] if historical else [])
+    positive["order_quantity"] = 0
+    with pytest.raises(AssertionError):
+        approval_rows(snapshot)
+
+
 def test_workstation_paths_and_credentials_in_other_reachable_branch_are_redacted(tmp_path):
     def git(*args):
         subprocess.run(
