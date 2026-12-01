@@ -137,6 +137,18 @@ def read_availability(path: Path) -> pd.DataFrame:
     return frame.assign(week=_monday_dates(frame["week"])).drop_duplicates()
 
 
+def read_weekly_availability(path: Path) -> pd.DataFrame:
+    """Read explicit availability evidence for individual SKU-weeks."""
+    frame = read_csv_fields(path, ("sku", "week", "status"), "Weekly availability")
+    frame["week"] = _monday_dates(frame["week"])
+    frame["status"] = frame["status"].str.strip().str.lower()
+    if not frame["status"].isin(("available", "unavailable")).all():
+        raise ValueError("Weekly availability status must be available or unavailable.")
+    if frame.duplicated(["sku", "week"]).any():
+        raise ValueError("Weekly availability needs one status per SKU and week.")
+    return frame
+
+
 def read_inventory(path: Path) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "as_of", "on_hand"), "Inventory")
     if frame["sku"].duplicated().any():

@@ -90,7 +90,15 @@ def test_reports_undefined_mase_for_constant_skus():
     segment = result.metrics.query("segment == 'intermittent'")
     assert segment["mase"].isna().all()
     assert segment["wape"].isna().all()
+    assert segment["observed_units"].eq(0).all()
     assert segment["coverage"].notna().all()
+
+
+def test_reports_observed_sales_denominator_for_each_model_and_segment():
+    metrics = predict(sample_panel()).metrics
+    held_out_units = {"all": 159, "high_volume": 129, "long_tail": 19, "intermittent": 11}
+    assert len(metrics) == 16
+    assert metrics["observed_units"].eq(metrics["segment"].map(held_out_units)).all()
 
 
 def test_incomplete_weekly_grid_is_rejected():

@@ -22,8 +22,8 @@ def policy(method, quantile, cost):
 
 def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     summary = {
-        "dataset": "Retailer weekly sales",
-        "dataset_url": None,
+        "dataset": "UCI Online Retail II",
+        "dataset_url": "https://doi.org/10.24432/C5CG6D",
         "model": "exponential_smoothing",
         "planning_policy": "buffered_baseline",
         "planning_model": "trailing_mean",
@@ -37,7 +37,7 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         "protection_end_exclusive": "2024-08-12",
         "lead_weeks": 1,
         "review_weeks": 1,
-        "service_quantile": 0.85,
+        "service_quantile": 0.90,
         "interval_level": 0.90,
         "holding_cost": 0.08,
         "shortage_cost": 1.5,
@@ -63,7 +63,7 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         "n_intervals": 9,
         "mean_width": 16,
     }
-    coverage = {"segment": "all", "quantile": 0.85, "n": 8, "coverage": 0.50}
+    coverage = {"segment": "all", "quantile": 0.90, "n": 8, "coverage": 0.50}
     payload = {
         "summary": summary,
         "metrics": [
@@ -92,27 +92,28 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         },
     }
     path = tmp_path / "summary.pdf"
-    write_report(path, payload, {"weekly_csv_rows": 50, "full_weeks": 16})
+    write_report(path, payload, {"clean_sales_rows": 50, "full_weeks": 16})
 
     reader = PdfReader(path)
     assert len(reader.pages) == 2
     buyer, diagnostics = [" ".join(page.extract_text().split()) for page in reader.pages]
-    assert "FORECAST Q85 GBP 1,200" in buyer
-    assert "BUFFERED Q85 GBP 1,000" in buyer
-    assert buyer.index("FORECAST Q85 GBP") < buyer.index("BUFFERED Q85 GBP") < buyer.index("CHEAPEST TESTED GBP")
+    assert "BUFFERED Q90 / CONFIGURED GBP 900" in buyer
+    assert "FORECAST Q90 GBP 950" in buyer
+    assert buyer.index("BUFFERED Q90 / CONFIGURED GBP") < buyer.index("FORECAST Q90 GBP") < buyer.index("CHEAPEST TESTED GBP")
     assert "CHEAPEST TESTED GBP 900 Buffered Q90" in buyer
-    assert "Buffered Q85 is configured" in buyer
+    assert "At matched Q90, forecast minus buffered cost is +50 GBP." in buyer
+    assert "Buffered Q90 is configured" in buyer
+    assert "DEMO DEFAULT" not in buyer
     assert "GBP 0.75 per unit favors Forecast Q85 (GBP 620)" in buyer
     assert "GBP 1.50 favors Buffered Q90 (GBP 900)" in buyer
     assert "Simulated unmet sales units" in buyer
     assert "3 of 8 cleaned SKUs" in buyer
-    assert "Retailer weekly sales" in buyer
-    assert "Online Retail II" not in buyer
+    assert "UCI Online Retail II" in buyer
     assert "Trailing four-week mean | Configured planning model" in diagnostics
     assert "12 40.0% 0.90 80.0% 10.0% 10 20.00" in diagnostics
     assert "Exponential smoothing scored 24.0% WAPE on these weeks." in diagnostics
     assert "WAPE is total absolute error divided by total observed units." in diagnostics
-    assert "The configured 2-week Buffered Q85 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
+    assert "The configured 2-week Buffered Q90 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
     assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics
     assert "strictly after the 2024-07-29 review and before 2024-08-12" in diagnostics
     assert "Historical scenario quantities are for analysis." in diagnostics

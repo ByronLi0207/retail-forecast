@@ -1,7 +1,9 @@
 """Command-line entry points for the batch pipeline and the local API."""
 
 import argparse
+from datetime import date
 from pathlib import Path
+import sys
 from urllib.error import URLError
 
 
@@ -15,17 +17,23 @@ def main(argv=None):
     run.add_argument("--test-weeks", type=int, default=16)
     run.add_argument("--skus-per-segment", type=int, default=80)
     run.add_argument("--lead-weeks", type=int, choices=range(1, 5), default=1)
-    run.add_argument("--service-quantile", type=float, choices=(0.50, 0.65, 0.75, 0.85, 0.90, 0.95), default=0.85)
-    run.add_argument("--holding-cost", type=float, default=0.08, help="GBP per unit held for one week.")
-    run.add_argument("--shortage-cost", type=float, default=1.50, help="GBP per unit of simulated unmet sales.")
+    run.add_argument("--service-quantile", type=float, choices=(0.50, 0.65, 0.75, 0.85, 0.90, 0.95))
+    run.add_argument("--holding-cost", type=float, help="GBP per unit held for one week.")
+    run.add_argument("--shortage-cost", type=float, help="GBP per unit of simulated unmet sales.")
     run.add_argument("--inventory", type=Path, help="Dated stock CSV with sku,as_of,on_hand columns.")
     receipts = run.add_mutually_exclusive_group()
     receipts.add_argument("--inbound", type=Path, help="Complete open receipt CSV with sku,due_week,units columns.")
     receipts.add_argument("--no-open-receipts", action="store_true", help="Confirm the dated stock has zero open receipts.")
-    run.add_argument("--live", action="store_true", help="Allow approval exports for the current local review week.")
-    run.add_argument("--planning-method", choices=("forecast", "buffered-mean"), default="forecast")
+    run.add_argument("--receipts-complete-as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
+                     help="Attest to the open receipt ledger, or zero receipts, at this review date.")
+    run.add_argument("--live", action="store_true", help="Allow approval exports for the current business review week.")
+    run.add_argument("--business-timezone", help="IANA timezone for live review, for example Europe/London.")
+    run.add_argument("--planning-method", choices=("forecast", "buffered-mean"))
     run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
+    run.add_argument("--live-availability", type=Path, help="Weekly live availability evidence CSV (sku,week,status).")
+    export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV to standard output.")
+    export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
     serve.add_argument("--host", default="127.0.0.1")
@@ -38,18 +46,35 @@ def main(argv=None):
 
         uvicorn.run(create_app(arguments.snapshot), host=arguments.host, port=arguments.port)
         return
+    if arguments.command == "export-approval":
+        from .api import write_approval_export
+
+        try:
+            write_approval_export(arguments.snapshot, sys.stdout)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            parser.exit(1, f"Approval export failed: {exc}\n")
+        return
+    if arguments.live:
+        fields = ("planning_method", "service_quantile", "holding_cost", "shortage_cost", "business_timezone")
+        missing = [f"--{field.replace('_', '-')}" for field in fields if getattr(arguments, field) is None]
+        if missing:
+            run.error(f"--live requires explicit values for {', '.join(missing)}.")
+    elif arguments.business_timezone is not None:
+        run.error("--business-timezone requires --live.")
     from .pipeline import RunSettings, run_pipeline
 
+    defaults = RunSettings()
     settings = RunSettings(
         calibration_weeks=arguments.calibration_weeks,
         test_weeks=arguments.test_weeks,
         skus_per_segment=arguments.skus_per_segment,
         lead_weeks=arguments.lead_weeks,
-        service_quantile=arguments.service_quantile,
-        holding_cost=arguments.holding_cost,
-        shortage_cost=arguments.shortage_cost,
+        service_quantile=arguments.service_quantile if arguments.service_quantile is not None else defaults.service_quantile,
+        holding_cost=arguments.holding_cost if arguments.holding_cost is not None else defaults.holding_cost,
+        shortage_cost=arguments.shortage_cost if arguments.shortage_cost is not None else defaults.shortage_cost,
         planning_policy="buffered_baseline" if arguments.planning_method == "buffered-mean" else "forecast",
         run_mode="live" if arguments.live else "historical",
+        business_timezone=arguments.business_timezone,
     )
     try:
         payload = run_pipeline(
@@ -59,6 +84,8 @@ def main(argv=None):
             weekly_sales_path=arguments.weekly_sales,
             inbound_path=arguments.inbound,
             no_open_receipts=arguments.no_open_receipts,
+            receipts_complete_as_of=arguments.receipts_complete_as_of,
+            live_availability_path=arguments.live_availability,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")

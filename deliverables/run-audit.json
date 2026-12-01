@@ -500,11 +500,17 @@
     "eligible_inbound_units": 0,
     "inbound_units_after_protection": 0,
     "receipt_source": "unverified",
+    "receipt_attested_as_of": null,
     "unmatched_rows": 0
   },
   "pilot_input_sha256": {},
   "order_review": {
     "run_mode": "historical",
+    "business_timezone": null,
+    "approval_starts_at": null,
+    "approval_expires_at": null,
+    "availability_window_weeks": 4,
+    "skus_with_verified_recent_availability": 0,
     "zero_sales_weeks_threshold": 8,
     "skus_requiring_review": 62,
     "minimum_protection_origins": 4,

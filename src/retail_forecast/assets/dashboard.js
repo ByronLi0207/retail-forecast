@@ -14,6 +14,9 @@ const decimal = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 2});
 const percent = new Intl.NumberFormat("en-GB", {style: "percent", maximumFractionDigits: 1});
 const monthDay = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", timeZone: "UTC"});
 const fullDate = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
+const utcDateTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC"
+});
 const currency = new Intl.NumberFormat("en-GB", {
   style: "currency", currency: summary.currency || "GBP", maximumFractionDigits: 0
 });
@@ -41,6 +44,7 @@ const holdNames = {
   activity_review: "Activity review required",
   thin_calibration: "Thin calibration history",
   unverified_receipts: "Unverified receipts",
+  unverified_availability: "Recent availability unverified",
   stale_snapshot: "Stale snapshot",
   what_if: "What-if inventory",
   unverified_snapshot: "Unverified snapshot"
@@ -60,6 +64,19 @@ function date(value, formatter = fullDate) {
   const parsed = new Date(value);
   return value && Number.isFinite(parsed.getTime()) ? formatter.format(parsed) : dash;
 }
+
+function utcInstant(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|\+00:00)$/.test(value)) return NaN;
+  const utc = value.replace("+00:00", "Z");
+  const iso = utc.includes(".") ? utc : utc.replace("Z", ".000Z");
+  const instant = Date.parse(utc);
+  return Number.isFinite(instant) && new Date(instant).toISOString() === iso ? instant : NaN;
+}
+
+const approvalStart = utcInstant(summary.approval_starts_at);
+const approvalExpiry = utcInstant(summary.approval_expires_at);
+const validApprovalWindow = approvalStart < approvalExpiry;
+let approvalTimer;
 
 function name(value, names) {
   return names[value] || String(value || dash).replaceAll("_", " ");
@@ -187,7 +204,9 @@ function policyChart() {
   for (const item of plotted) {
     const cx = x(item.holding_cost);
     const cy = y(item.lost_unit_rate);
-    if (isMatchedQ85(item)) addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo"});
+    if (isMatchedPolicy(item)) {
+      addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo", "data-quantile": item.quantile});
+    }
     let point;
     if (item.policy === "baseline") {
       point = addSvg(svg, "rect", {x: cx - 5, y: cy - 5, width: 10, height: 10, transform: `rotate(45 ${cx} ${cy})`, class: "baseline-point"});
@@ -211,8 +230,8 @@ function isSelectedPolicy(item) {
   return item.policy === (summary.planning_policy || "forecast") && matchesSnapshotTarget(item);
 }
 
-function isMatchedQ85(item) {
-  return item.quantile === 0.85 && ["forecast", "buffered_baseline"].includes(item.policy);
+function isMatchedPolicy(item) {
+  return matchesSnapshotTarget(item) && ["forecast", "buffered_baseline"].includes(item.policy);
 }
 
 function policyLabel(item) {
@@ -231,10 +250,20 @@ const inventoryFields = [
 let inventorySku = null;
 let inventoryIsTrial = false;
 
-function localMonday() {
-  const now = new Date();
-  now.setDate(now.getDate() - (now.getDay() + 6) % 7);
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, "0")).join("-");
+function approvalHold(now) {
+  if (runMode !== "live") return null;
+  if (!validApprovalWindow) return "unverified_snapshot";
+  return now < approvalStart || now >= approvalExpiry ? "stale_snapshot" : null;
+}
+
+function refreshApproval() {
+  window.clearTimeout(approvalTimer);
+  updateOrder();
+  const now = Date.now();
+  if (validApprovalWindow && now < approvalExpiry) {
+    const nextBoundary = now < approvalStart ? approvalStart : approvalExpiry;
+    approvalTimer = window.setTimeout(refreshApproval, Math.min(nextBoundary - now, 2_147_483_647));
+  }
 }
 
 function snapshotOrderStatus(product, order) {
@@ -261,10 +290,10 @@ function updateOrder() {
   const order = !inventoryIsTrial && Number.isSafeInteger(product.order_quantity)
     ? product.order_quantity
     : Math.max(0, product.target_stock - onHand - inbound);
-  const stale = runMode === "live" && localMonday() !== summary.forecast_week;
-  const state = inventoryIsTrial || !valid || stale ? "hold" : snapshotOrderStatus(product, order);
+  const unavailableApproval = approvalHold(Date.now());
+  const state = inventoryIsTrial || !valid || unavailableApproval ? "hold" : snapshotOrderStatus(product, order);
   const reasons = new Set(Array.isArray(product.hold_reasons) ? product.hold_reasons : []);
-  if (stale) reasons.add("stale_snapshot");
+  if (unavailableApproval) reasons.add(unavailableApproval);
   if (state === "hold" && !inventoryIsTrial && !reasons.size) reasons.add("unverified_snapshot");
   if (inventoryIsTrial) reasons.add("what_if");
   const status = $("order-status");
@@ -359,26 +388,27 @@ function filterCatalog() {
 
 function renderPolicies() {
   const table = $("policy-table");
-  const forecast = policies.find(item => item.policy === "forecast" && isMatchedQ85(item));
-  const buffered = policies.find(item => item.policy === "buffered_baseline" && isMatchedQ85(item));
-  const demo = hasUciCredit && runMode === "historical";
-  const forecastHeading = demo ? "Forecast Q85 (demo default)" : "Forecast Q85";
-  const leading = [forecast, buffered].filter(Boolean);
-  [...leading, ...policies.filter(item => !isMatchedQ85(item))].forEach(item => {
+  const forecast = policies.find(item => item.policy === "forecast" && isMatchedPolicy(item));
+  const buffered = policies.find(item => item.policy === "buffered_baseline" && isMatchedPolicy(item));
+  const chosen = policies.find(isSelectedPolicy);
+  const comparator = chosen === buffered ? forecast : buffered;
+  const demo = hasUciCredit && runMode === "historical" && chosen === forecast && summary.service_quantile === 0.85;
+  const chosenHeading = chosen ? `${policyLabel(chosen)} (${demo ? "demo default" : "configured"})` : "";
+  const leading = [chosen, comparator].filter(Boolean);
+  [...leading, ...policies.filter(item => !leading.includes(item))].forEach(item => {
     const selected = isSelectedPolicy(item);
-    let label = item === forecast ? forecastHeading : item === buffered ? "Buffered Q85" : policyNames[item.policy];
-    if (selected) label += " (configured)";
+    const label = selected ? chosenHeading : item === comparator ? policyLabel(item) : policyNames[item.policy];
     row(table, [
       label, format(item.quantile, percent), format(item.stockout_rate, percent),
       format(item.lost_unit_rate, percent), format(item.holding_cost, currency), format(item.total_cost, currency)
     ], selected);
   });
   $("buffered-legend").hidden = !policies.some(item => item.policy === "buffered_baseline");
-  $("matched-legend").hidden = !leading.length;
+  $("matched-legend").hidden = leading.length !== 2;
+  write("matched-quantile", `Matched Q${format(summary.service_quantile * 100)}`);
   const costed = policies.filter(item => Number.isFinite(item.total_cost));
   const cheapest = costed.reduce((best, item) => best && best.total_cost <= item.total_cost ? best : item, null);
-  const chosen = policies.find(isSelectedPolicy);
-  for (const [heading, item] of [[forecastHeading, forecast], ["Buffered Q85", buffered], ["Cheapest tested", cheapest]]) {
+  for (const [heading, item] of [[chosenHeading, chosen], [comparator && policyLabel(comparator), comparator], ["Cheapest tested", cheapest]]) {
     if (!item) continue;
     const card = document.createElement("div");
     card.className = "panel";
@@ -396,7 +426,7 @@ function renderPolicies() {
   const comparison = [];
   if (forecast && buffered) {
     const delta = format(forecast.total_cost - buffered.total_cost, currency);
-    comparison.push(`At matched Q85, forecast minus buffered cost is ${delta}.`);
+    comparison.push(`At matched Q${format(summary.service_quantile * 100)}, forecast minus buffered cost is ${delta}.`);
   }
   if (chosen) comparison.push(`${policyLabel(chosen)} is configured for this snapshot.`);
   write("policy-highlight", comparison.join(" "));
@@ -437,7 +467,9 @@ if (skus.length) {
   $("planning").hidden = false;
   const model = name(summary.planning_model || summary.model, modelNames);
   const flagged = Number.isFinite(summary.review_skus) ? ` ${format(summary.review_skus, integer)} SKUs flagged for review.` : "";
-  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}`);
+  const expiry = runMode === "live" && validApprovalWindow
+    ? ` Approval window ends ${utcDateTime.format(approvalExpiry)} UTC.` : "";
+  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}${expiry}`);
   const protection = summary.lead_weeks + summary.review_weeks;
   const cutoff = summary.forecast_week && summary.protection_end_exclusive
     ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`
@@ -452,8 +484,12 @@ if (skus.length) {
     });
   }
   $("inventory-reset").addEventListener("click", resetInventory);
-  if (runMode === "live") window.addEventListener("focus", updateOrder);
   filterCatalog();
+  if (runMode === "live") {
+    window.addEventListener("focus", refreshApproval);
+    document.addEventListener("visibilitychange", refreshApproval);
+    refreshApproval();
+  }
 }
 const period = `Weeks starting ${date(summary.test_start)} through ${date(summary.test_end)}.`;
 if (policies.length) {
