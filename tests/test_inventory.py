@@ -64,6 +64,31 @@ def test_current_recommendation_uses_provided_inventory_position_when_available(
     assert recommendation.order_quantity == 5
 
 
+def test_replay_shares_dated_opening_receipts_without_counting_them_early():
+    quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
+    opening = pd.DataFrame({"sku": ["A"], "on_hand": [4]})
+    receipts = pd.DataFrame({
+        "sku": ["A", "A", "A"],
+        "due_week": pd.to_datetime(["2011-02-07", "2011-02-14", "2011-02-21"]),
+        "units": [5, 7, 100],
+    })
+    result = sample_run(
+        [4, 4, 4, 4], [7, 4, 5], quantiles,
+        opening_inventory=opening, opening_receipts=receipts, capture_weekly=True,
+    )
+    assert result.settings["opening_on_hand_units"] == 4
+    assert result.settings["opening_on_order_units"] == 112
+    for family in ("forecast", "buffered_baseline"):
+        row = result.policies.loc[result.policies["policy"].eq(family) & result.policies["quantile"].eq(0.85)].iloc[0]
+        assert row.ordered_units == 3
+        assert row.ending_on_order_units == 100
+        assert row.lost_units == 3
+        assert row.total_cost == pytest.approx(5.3)
+        weekly = result.weekly[(family, 0.85)]
+        assert [week["unmet_units"] for week in weekly] == [3, 0, 0]
+        assert [week["total_cost"] for week in weekly] == pytest.approx([4.5, 0.32, 0.48])
+
+
 def test_current_default_uses_four_completed_weeks_for_illustrative_stock():
     quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
     result = sample_run([4, 4, 4, 4], [7, 9, 2], quantiles)

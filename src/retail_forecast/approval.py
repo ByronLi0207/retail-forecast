@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MIN_PROTECTION_ORIGINS = 4
 LIVE_AVAILABILITY_WEEKS = 4
-APPROVAL_COLUMNS = ("sku", "review_week", "order_ready_quantity", "approval_expires_at")
+APPROVAL_COLUMNS = ("sku", "review_week", "order_ready_quantity", "approval_expires_at", "run_id")
 
 
 def current_time() -> datetime:
@@ -74,6 +74,8 @@ def assess_order(
     calibration_n: int,
     calibration_weeks: int,
     quantile: float,
+    unreconciled_receipt_count: int = 0,
+    activity_disposition: dict | None = None,
 ) -> dict:
     """Classify a computed quantity using recorded inventory and forecast evidence."""
     if run_mode not in {"historical", "live"} or quantity < 0:
@@ -85,9 +87,18 @@ def assess_order(
         reasons.append("unverified_snapshot")
     if receipt_source not in {"provided", "confirmed_zero"} or receipt_attested_as_of != review_week:
         reasons.append("unverified_receipts")
+    if run_mode == "live" and unreconciled_receipt_count > 0:
+        reasons.append("unreconciled_receipts")
     if run_mode == "live" and verified_available_weeks != LIVE_AVAILABILITY_WEEKS:
         reasons.append("unverified_availability")
-    if activity_review is True:
+    active_confirmed = (
+        run_mode == "live"
+        and activity_disposition is not None
+        and activity_disposition.get("as_of") == review_week
+        and activity_disposition.get("decision") == "confirm_active"
+        and bool(activity_disposition.get("reason", "").strip())
+    )
+    if activity_review is True and not active_confirmed:
         reasons.append("activity_review")
     elif activity_review is None:
         reasons.append("unverified_snapshot")

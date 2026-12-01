@@ -168,35 +168,46 @@ candidate, comparator and decision rules before a genuinely unseen later
 block. The [calendar comparison](deliverables/calendar-block-validation.json)
 can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
 
-The prospective script writes and fingerprints a frozen manifest using history
-only. It records the cohort, model selection, exact subsequent dates, opening
-stock rule, candidate and comparator, quantile, supplier lead, cost rates and
-thresholds for minimum relative modeled cost improvement and maximum unmet
-unit rate.
+The prospective script freezes the cohort, model selection and evaluation dates
+before the holdout sales are read. It records dated opening stock and receipt
+inputs, their fingerprints, the candidate and same-quantile comparator, the
+incumbent's independently chosen family and quantile, supplier lead, cost rates
+and thresholds for minimum relative modeled cost improvement and maximum unmet
+unit rate. Every policy starts from the same recorded inventory. Frozen receipts
+arrive at the beginning of their scheduled week and reduce planned orders only
+while inside their protection window. The synthetic fallback uses stock
+estimated from sales with zero open receipts.
 Evaluation verifies the independently retained digest, reads the later CSV
-and scores the fixed pair on the frozen dates. All modeled SKU-weeks need
+and scores the fixed policies on the frozen dates. All modeled SKU-weeks need
 explicit verified availability. A censored block is rejected, retaining the
 original cohort. The report includes weekly WAPE, cumulative-horizon pinball
-loss using settled windows, simulated unmet sales units, modeled cost and a
-decision against the frozen thresholds. The checked-in exercise uses synthetic
-sales and availability.
+loss using settled windows, simulated unmet sales units, modeled cost and
+decisions against the frozen thresholds. Paired weekly cost and unmet-unit
+differences describe the evaluated weeks. The checked-in exercise uses
+synthetic sales, availability, opening stock and receipts.
 Use the procedure in the [analyst runbook](deliverables/RUNBOOK.md#freeze-and-evaluate-an-unseen-retailer-block).
 
 For a dated inventory input, usable stock is recorded after receipts already
 due at the forecast Monday review. Outstanding receipts count as position
 only if their due Monday is strictly after review and before the end of the
-protection window. Later quantities remain visible in the plan and audit.
+protection window. The plan keeps the qualifying and later dates. Repeating
+the weekly point forecast against saved stock and receipt dates gives a
+separate shortage warning before a future receipt.
 Items with eight or more consecutive zero-sales weeks carry an activity and
-availability review flag. The raw order calculation and historical replay
-are retained for inspection. Approval eligibility needs dated actual stock,
-a complete inbound ledger or confirmation of zero open receipts, attested at
-the dated review, no activity
-hold, at least four distinct settled calibration origins and a
+availability review flag. An eligible live disposition records its date and
+reason and can clear the activity hold. The raw flag, order calculation and
+historical replay are retained for inspection. Approval eligibility needs
+dated actual stock, a complete inbound ledger or confirmation of zero open
+receipts attested at review, no unresolved activity hold, at least four
+distinct settled calibration origins and a
 feasible rank `ceil((n + 1) * q)` among the `n` residuals used for the protection
 target. The batch and API use the same approval rule. Historical runs export
 eligible positive quantities to the scenario queue. The live approval queue
 requires the next forecast to be the current review Monday in the buyer's
 business timezone. Each SKU also needs verified availability for the latest
-four completed weeks. The batch, API, dashboard and checked export use the
-same approval window, which ends at the next business Monday at 00:00. A
-buyer must approve the final quantity.
+four completed weeks. Any positive receipt for an unknown sales SKU holds
+the live queue until reconciled. The batch, API, dashboard and checked export
+use the same approval window, which ends at the next business Monday at
+00:00. Each new live generation supersedes the prior one. The dashboard is
+advisory and the checked export validates the active generation. A buyer
+must approve the final quantity.

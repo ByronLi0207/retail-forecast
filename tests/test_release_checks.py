@@ -66,12 +66,14 @@ def test_approval_check_matches_only_positive_rows_to_the_correct_queue(run_mode
             "run_mode": run_mode, "forecast_week": "2024-12-30", "service_quantile": 0.85,
             "minimum_protection_origins": 6, "availability_window_weeks": 4,
             "approval_expires_at": None if historical else "2025-01-06T00:00:00Z",
+            "run_id": None if historical else "a" * 32, "unreconciled_receipt_count": 0,
         },
         "skus": [
             {
                 "sku": "A", "inventory_source": "provided", "inventory_as_of": "2024-12-30",
                 "receipt_source": "provided", "review_required": False, "protection_calibration_n": 10,
                 "receipt_attested_as_of": "2024-12-30", "verified_available_weeks": 0 if historical else 4,
+                "activity_disposition": None,
                 "protection_calibration_weeks": 8, "hold_reasons": [], "order_quantity": 7,
                 "order_status": "scenario_ready" if historical else "ready_for_approval",
                 "order_ready_quantity": None if historical else 7, "scenario_quantity": 7 if historical else None,
@@ -86,7 +88,7 @@ def test_approval_check_matches_only_positive_rows_to_the_correct_queue(run_mode
     ready, scenarios = approval_rows(snapshot)
     record = {"sku": "A", "review_week": "2024-12-30"}
     assert ready == ([] if historical else [{
-        **record, "order_ready_quantity": 7, "approval_expires_at": "2025-01-06T00:00:00Z",
+        **record, "order_ready_quantity": 7, "approval_expires_at": "2025-01-06T00:00:00Z", "run_id": "a" * 32,
     }])
     assert scenarios == ([{**record, "scenario_quantity": 7}] if historical else [])
     positive["order_quantity"] = 0

@@ -1,12 +1,13 @@
 """Build the reproducible analysis, planning snapshot, and buyer deliverables."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 import json
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
+from uuid import uuid4
 
 from filelock import FileLock
 import pandas as pd
@@ -18,7 +19,7 @@ from .approval import (
 )
 from .dashboard import write_dashboard
 from .data import (
-    prepare_data, prepare_weekly_sales, read_availability, read_inbound, read_inventory,
+    prepare_data, prepare_weekly_sales, read_activity_dispositions, read_availability, read_inbound, read_inventory,
     read_weekly_availability, read_weekly_sales, read_workbook,
 )
 from .forecast import NOMINAL_COVERAGE, run_forecast
@@ -43,7 +44,7 @@ class RunSettings:
 
 
 REVIEW_ZERO_WEEKS = 8
-STOCK_EXCLUSION_COLUMNS = ["sku", "source", "week", "reason"]
+STOCK_EXCLUSION_COLUMNS = ["sku", "source", "week", "reason", "units"]
 
 
 def _validate_settings(settings: RunSettings) -> None:
@@ -86,9 +87,12 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
         "receipt_source": receipts_source,
         "receipt_attested_as_of": receipts_complete_as_of.isoformat() if receipts_complete_as_of else None,
         "unmatched_rows": 0,
+        "unreconciled_receipt_count": 0,
+        "unreconciled_receipt_units": 0,
     }
+    schedules = {}
     if stock is None:
-        return None, audit, pd.DataFrame(columns=STOCK_EXCLUSION_COLUMNS)
+        return None, audit, pd.DataFrame(columns=STOCK_EXCLUSION_COLUMNS), schedules
     if stock["as_of"].ne(origin).any():
         raise ValueError(f"Inventory as_of dates must match the forecast review week, {origin.date().isoformat()}.")
     modeled = set(prepared.catalog["sku"])
@@ -115,9 +119,23 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
             eligible_inbound_units=int(eligible.sum()),
             inbound_units_after_protection=int(later.sum()),
         )
+        dated = inbound.loc[inbound["units"].gt(0), ["sku", "due_week", "units"]].sort_values("due_week")
+        dated["due_week"] = dated["due_week"].dt.strftime("%Y-%m-%d")
+        schedules = {
+            sku: group[["due_week", "units"]].to_dict("records")
+            for sku, group in dated.groupby("sku", observed=True)
+        }
     unmatched = pd.concat(excluded, ignore_index=True).sort_values(["source", "sku", "week"])
-    audit.update(inventory_as_of=origin.date().isoformat() if len(stock) else None, unmatched_rows=len(unmatched))
-    return stock, audit, unmatched
+    unresolved = unmatched.loc[
+        unmatched["source"].eq("inbound") & unmatched["reason"].eq("not_in_sales") & unmatched["units"].gt(0), "units"
+    ]
+    audit.update(
+        inventory_as_of=origin.date().isoformat() if len(stock) else None,
+        unmatched_rows=len(unmatched),
+        unreconciled_receipt_count=len(unresolved),
+        unreconciled_receipt_units=int(unresolved.sum()),
+    )
+    return stock, audit, unmatched, schedules
 
 
 def _unmatched_stock(frame, modeled, reasons, source, date_column):
@@ -127,6 +145,7 @@ def _unmatched_stock(frame, modeled, reasons, source, date_column):
         "source": source,
         "week": outside[date_column].dt.strftime("%Y-%m-%d"),
         "reason": outside["sku"].map(reasons).fillna("not_in_sales"),
+        "units": outside["units" if source == "inbound" else "on_hand"],
     }, columns=STOCK_EXCLUSION_COLUMNS)
 
 
@@ -142,7 +161,24 @@ def _recent_availability(sales, evidence):
     return available.groupby("sku", observed=True).size().to_dict()
 
 
-def _attach_review(prepared, forecast, inventory, stock, stock_audit, run_mode, recent_availability):
+def _receipt_timing(receipts, review_week, protection_end, on_hand, point):
+    qualifying = [receipt for receipt in receipts if receipt["due_week"] < protection_end]
+    later = [receipt for receipt in receipts if receipt["due_week"] >= protection_end]
+    shortage_weeks = []
+    if receipts:
+        arrivals = {receipt["due_week"]: receipt["units"] for receipt in qualifying}
+        next_week = date.fromisoformat(review_week)
+        last_arrival = receipts[-1]["due_week"]
+        while (week := next_week.isoformat()) < min(protection_end, last_arrival):
+            available = on_hand + arrivals.get(week, 0)
+            if available < point:
+                shortage_weeks.append(week)
+            on_hand = max(0, available - point)
+            next_week += timedelta(weeks=1)
+    return {"qualifying_receipts": qualifying, "later_receipts": later, "pre_arrival_shortage_weeks": shortage_weeks}
+
+
+def _attach_review(prepared, forecast, inventory, stock, stock_audit, schedules, run_mode, recent_availability, dispositions):
     panel = prepared.panel
     trailing = panel.groupby("sku", sort=False)["zero_sales_run_weeks"].last()
     last_sale = panel.loc[panel["units"].gt(0)].groupby("sku")["week"].max().dt.strftime("%Y-%m-%d")
@@ -160,6 +196,16 @@ def _attach_review(prepared, forecast, inventory, stock, stock_audit, run_mode, 
     plan["review_required"] = plan["zero_sales_weeks"].ge(REVIEW_ZERO_WEEKS)
     plan["review_reason"] = None
     plan.loc[plan["review_required"], "review_reason"] = "Confirm item activity and availability before ordering."
+    plan["activity_disposition"] = None
+    if dispositions is not None:
+        review_week = inventory.settings["current_week"]
+        if dispositions["as_of"].ne(review_week).any():
+            raise ValueError(f"Activity disposition dates must match the forecast review Monday, {review_week}.")
+        flagged = set(plan.loc[plan["review_required"], "sku"])
+        if not set(dispositions["sku"]).issubset(flagged):
+            raise ValueError("Activity dispositions apply only to modeled SKUs flagged for activity review.")
+        decision_by_sku = dispositions.set_index("sku").to_dict("index")
+        plan["activity_disposition"] = [decision_by_sku.get(sku) for sku in plan["sku"]]
     policy_forecasts = forecast.current.loc[forecast.current["model"].eq(inventory.settings["planning_model"])]
     evidence = policy_forecasts.set_index("sku")
     counts = plan["sku"].map(evidence["protection_calibration_n"]).fillna(0).astype(int)
@@ -169,6 +215,16 @@ def _attach_review(prepared, forecast, inventory, stock, stock_audit, run_mode, 
     plan["receipt_attested_as_of"] = None
     plan.loc[plan["inventory_source"].eq("provided"), "receipt_attested_as_of"] = stock_audit["receipt_attested_as_of"]
     plan["verified_available_weeks"] = plan["sku"].map(recent_availability).fillna(0).astype(int)
+    timing = pd.DataFrame(
+        [
+            _receipt_timing(
+                schedules.get(row.sku, []), inventory.settings["current_week"],
+                stock_audit["protection_end_exclusive"], row.on_hand, evidence.at[row.sku, "point"],
+            )
+            for row in plan.itertuples(index=False)
+        ],
+        index=plan.index,
+    )
     decisions = [
         assess_order(
             run_mode=run_mode, review_week=inventory.settings["current_week"], quantity=row.order_quantity,
@@ -176,13 +232,15 @@ def _attach_review(prepared, forecast, inventory, stock, stock_audit, run_mode, 
             receipt_source=row.receipt_source, receipt_attested_as_of=row.receipt_attested_as_of,
             verified_available_weeks=row.verified_available_weeks, activity_review=bool(row.review_required),
             calibration_n=count, calibration_weeks=weeks, quantile=inventory.settings["service_quantile"],
+            unreconciled_receipt_count=stock_audit["unreconciled_receipt_count"],
+            activity_disposition=row.activity_disposition,
         )
         for row, count, weeks in zip(plan.itertuples(index=False), counts, origins)
     ]
     decision_frame = pd.DataFrame(decisions, index=plan.index)
     for field in ("order_ready_quantity", "scenario_quantity"):
         decision_frame[field] = pd.array([decision[field] for decision in decisions], dtype="Int64")
-    return plan.join(decision_frame)
+    return plan.join([timing, decision_frame])
 
 
 def _records(frame: pd.DataFrame) -> list:
@@ -208,6 +266,8 @@ def _make_payload(prepared, forecast, inventory, plan, stock_audit, run_mode, ti
         "minimum_protection_origins": MIN_PROTECTION_ORIGINS,
         "held_skus": int(plan["order_status"].eq("hold").sum()),
         "unmatched_stock_rows": stock_audit["unmatched_rows"],
+        "unreconciled_receipt_count": stock_audit["unreconciled_receipt_count"],
+        "pre_arrival_risk_skus": int(plan["pre_arrival_shortage_weeks"].map(bool).sum()),
         "test_start": settings["start_week"],
         "test_end": settings["end_week"],
         "forecast_week": settings["current_week"],
@@ -259,6 +319,7 @@ def run_pipeline(
     no_open_receipts: bool = False,
     receipts_complete_as_of: Optional[date] = None,
     live_availability_path: Optional[Path] = None,
+    activity_dispositions_path: Optional[Path] = None,
 ) -> dict:
     """Create all artifacts before publishing finished files into the output directory."""
     _validate_settings(settings)
@@ -266,6 +327,8 @@ def run_pipeline(
         raise ValueError("Live mode requires current retailer weekly sales with --weekly-sales.")
     if settings.run_mode != "live" and live_availability_path is not None:
         raise ValueError("Use --live with --live-availability.")
+    if settings.run_mode != "live" and activity_dispositions_path is not None:
+        raise ValueError("Use --live with --activity-dispositions.")
     zone = business_zone(settings.business_timezone) if settings.run_mode == "live" else None
     if (inbound_path is not None or no_open_receipts) and inventory_path is None:
         raise ValueError("Supply dated inventory with --inventory when confirming open receipts.")
@@ -277,8 +340,10 @@ def run_pipeline(
     inbound = read_inbound(inbound_path) if inbound_path else None
     availability = read_availability(availability_path) if availability_path else None
     live_availability = read_weekly_availability(live_availability_path) if live_availability_path else None
+    dispositions = read_activity_dispositions(activity_dispositions_path) if activity_dispositions_path else None
     csv_inputs = {
         "inventory": provided, "inbound": inbound, "availability": availability, "live_availability": live_availability,
+        "activity_dispositions": dispositions,
     }
     recent_availability = {}
     options = {
@@ -307,14 +372,14 @@ def run_pipeline(
                 workbook.unlink()
             forecast_week = (prepared.panel["week"].max() + pd.Timedelta(weeks=1)).date()
             window = None
-            timing = {"business_timezone": None, "approval_starts_at": None, "approval_expires_at": None}
+            timing = {"business_timezone": None, "approval_starts_at": None, "approval_expires_at": None, "run_id": None}
             if zone is not None:
                 expected_review = current_review_week(zone)
                 if forecast_week != expected_review:
                     raise ValueError(f"Live mode requires sales through the completed week before {expected_review.isoformat()}.")
                 window = approval_window(forecast_week, zone)
-                timing.update(business_timezone=zone.key, **window.fields())
-            stock, stock_audit, unmatched = _stock_inputs(
+                timing.update(business_timezone=zone.key, run_id=uuid4().hex, **window.fields())
+            stock, stock_audit, unmatched, schedules = _stock_inputs(
                 prepared, provided, inbound, settings.lead_weeks, no_open_receipts, receipts_complete_as_of,
             )
             forecast = run_forecast(
@@ -332,13 +397,17 @@ def run_pipeline(
                 inventory=stock,
                 planning_policy=settings.planning_policy,
             )
-            plan = _attach_review(prepared, forecast, inventory, stock, stock_audit, settings.run_mode, recent_availability)
+            plan = _attach_review(
+                prepared, forecast, inventory, stock, stock_audit, schedules,
+                settings.run_mode, recent_availability, dispositions,
+            )
             payload = _make_payload(
                 prepared, forecast, inventory, plan, stock_audit, settings.run_mode, timing,
                 custom_sales=weekly_sales_path is not None,
             )
             ready = _queue(plan, "order_ready_quantity", forecast_week.isoformat())
             ready["approval_expires_at"] = timing["approval_expires_at"]
+            ready["run_id"] = timing["run_id"]
             scenario = _queue(plan, "scenario_quantity", forecast_week.isoformat())
             audit = {
                 "software_version": __version__,
@@ -357,6 +426,8 @@ def run_pipeline(
                     "skus_requiring_review": payload["summary"]["review_skus"],
                     "minimum_protection_origins": MIN_PROTECTION_ORIGINS,
                     "skus_held": payload["summary"]["held_skus"],
+                    "pre_arrival_risk_skus": payload["summary"]["pre_arrival_risk_skus"],
+                    "activity_dispositions": _records(dispositions) if dispositions is not None else [],
                     "rows_ready_for_approval": len(ready),
                     "scenario_queue_rows": len(scenario),
                 },
@@ -373,7 +444,12 @@ def run_pipeline(
             forecast.current.to_csv(stage / "forecasts.csv", index=False, float_format="%.10g")
             forecast.metrics.to_csv(stage / "metrics.csv", index=False, float_format="%.10g")
             inventory.policies.to_csv(stage / "policy_frontier.csv", index=False, float_format="%.10g")
-            plan.assign(hold_reasons=plan["hold_reasons"].map(json.dumps)).to_csv(stage / "purchase_plan.csv", index=False)
+            json_columns = (
+                "hold_reasons", "qualifying_receipts", "later_receipts", "pre_arrival_shortage_weeks", "activity_disposition",
+            )
+            plan.assign(**{column: plan[column].map(json.dumps) for column in json_columns}).to_csv(
+                stage / "purchase_plan.csv", index=False,
+            )
             ready.to_csv(stage / "order_ready.csv", columns=APPROVAL_COLUMNS, index=False)
             scenario.to_csv(stage / "scenario_queue.csv", index=False)
             unmatched.to_csv(stage / "stock_exclusions.csv", index=False)
@@ -384,7 +460,7 @@ def run_pipeline(
             write_report(stage / "executive-summary.pdf", payload, prepared.audit)
             if window is not None and not window.is_current():
                 raise ValueError("The business review week changed during the build. Rerun with current sales and stock.")
-            publish_run(stage, output)
+            publish_run(stage, output, run_id=timing["run_id"])
     return payload
 
 

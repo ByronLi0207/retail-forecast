@@ -206,7 +206,8 @@ select {
   margin-top: .7rem;
   font-size: .9rem;
 }
-.order-review p { color: inherit; margin-top: .15rem; }
+.order-review p { color: inherit; margin-top: .15rem; overflow-wrap: anywhere; }
+.order-review[data-decision="confirm_active"] { background: #dce9e4; color: var(--deep); }
 .order-quantity {
   display: flex;
   flex-wrap: wrap;
@@ -241,6 +242,7 @@ select {
 .order-targets dd { overflow-wrap: anywhere; }
 .order-targets dt, .order-note { color: #c7ddd1; }
 .order-note { margin-top: .72rem; font-size: .87rem; }
+.order-note code { overflow-wrap: anywhere; }
 .inventory-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .5rem; }
 .inventory-heading p { color: #f1f8f3; font-size: .94rem; font-weight: 650; }
 .inventory-heading button {

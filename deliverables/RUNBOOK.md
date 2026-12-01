@@ -45,10 +45,10 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 | File in `build/` | What to check |
 | --- | --- |
 | `index.html` | Open in a browser for model comparisons, the holding cost versus lost-units frontier, dated SKU history, and order recommendations. |
-| `purchase_plan.csv` | Check method, inventory date, eligible receipts, activity, calculation, approval status and hold reasons. |
-| `order_ready.csv` | Audit the approval queue as built, including its UTC expiration. Before ordering, generate a fresh CSV with `export-approval`. |
+| `purchase_plan.csv` | Check method, inventory date, receipt schedules, projected pre-arrival shortages, activity disposition, approval status and hold reasons. |
+| `order_ready.csv` | Audit the approval queue as built, including run ID and UTC expiration. Before ordering, generate a fresh CSV from the active run with `export-approval`. |
 | `scenario_queue.csv` | Inspect eligible positive quantities for historical or synthetic exercises. |
-| `stock_exclusions.csv` | Reconcile inventory and inbound rows outside the modeled cohort. The record gives SKU, source, week and reason. |
+| `stock_exclusions.csv` | Reconcile inventory and inbound rows outside the modeled cohort. The record gives SKU, source, week, reason and units. |
 | `cohort_exclusions.csv` | Check each excluded SKU and its reason. Reasons cover too few positive training weeks, first sales after the early training window, the segment cap and confirmed unavailability. |
 | `policy_frontier.csv` | Compare the plain four-week mean with its six buffered quantiles and the selected forecasting model's six buffered quantiles. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening the other. |
 | `metrics.csv` | Compare MASE, WAPE, and realized prediction interval coverage by model and demand segment. A blank metric indicates an undefined denominator. |
@@ -61,11 +61,15 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 
 Start the frontier review with both lost-unit rate and holding cost. The lost-unit rate divides unmet units by observed sales units. The stockout rate counts the fraction of SKU-weeks with any unmet units. A model's 90% interval coverage reflects weekly forecasts in this replay. The buying quantile is a separate setting for cumulative protection demand. Use the empirical results to assess service under each setting.
 
+The calibration and test windows each need at least `max(4, lead_weeks + 1)` weeks. The extra week is the review period. At least one test origin must have observed sales across its whole protection window.
+
 ## Supply inventory and availability inputs
 
 Supply `--inventory` with exactly `sku,as_of,on_hand`. Each SKU appears once and `as_of` must match the forecast Monday printed by the run. Measure usable stock at review after reconciling receipts already due. Supply the complete `--inbound` ledger with exactly `sku,due_week,units` for outstanding receipts. Use one row per SKU and due Monday, summing multiple receipts for the same SKU and week. Per-row quantities are nonnegative whole units of up to nine digits. Set `--receipts-complete-as-of` to the same Monday to attest that the ledger includes all outstanding receipts at review. If there are zero outstanding receipts, use `--no-open-receipts` with the same date flag. An unattested ledger holds the order. An attested ledger with no positive rows is rejected and directs the operator to the explicit zero confirmation. The batch rejects undated stock and receipts due on or before review. Reconcile extra rows in `stock_exclusions.csv`. Inbound for each modeled SKU needs a dated stock row.
 
 Only inbound due strictly after review and strictly before the exclusive protection end reduces the suggested order. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
+
+The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside the protection window, it repeats the current weekly point forecast, applies each saved receipt at the start of its due Monday, and flags shortages in weeks before a future arrival. The projection uses saved stock and receives no new proposed order. It can warn even when the aggregate position produces zero units to order. In a live run, any positive receipt for a SKU absent from the sales file holds the whole approval queue. Correct the code or reconcile and refresh the sales and receipt ledgers, then rerun. Receipts for known sales SKUs excluded from modeling are listed separately and do not cause that hold.
 
 ```bash
 uv run --locked retail-forecast run \
@@ -97,6 +101,8 @@ Use `--live` with retailer sales through the latest completed Monday-to-Sunday w
 
 Supply `--live-availability` with exactly `sku,week,status`. For each modeled SKU, use `available` for each of the last four completed weeks only when you have verified the item was available for sale throughout that week. Use `unavailable` for a known interruption. Missing or unavailable weeks hold approval for that SKU under `unverified_availability`. These records preserve the SKU and its indicative quantity for investigation. The separate `--availability` file excludes entire SKUs with confirmed unavailable periods from the modeling cohort.
 
+Use `--activity-dispositions inputs/activity.csv` to record a buyer decision on a modeled SKU flagged after eight weeks without sales. The CSV uses `sku,as_of,decision,reason`. Set `as_of` to this run's review Monday, use `confirm_active` or `keep_on_hold`, and record the reason. Confirming an item active clears its activity hold for that review. Each other approval condition still applies. The plan, API and audit retain the original activity flag and the decision.
+
 ```bash
 REVIEW_MONDAY=YYYY-MM-DD  # Replace with the same review date as the inventory file.
 uv run --locked retail-forecast run --live --business-timezone Europe/London \
@@ -106,16 +112,16 @@ uv run --locked retail-forecast run --live --business-timezone Europe/London \
   --planning-method buffered-mean --service-quantile 0.90 --holding-cost 0.08 --shortage-cost 1.50
 
 uv run --locked retail-forecast export-approval --snapshot build-live/snapshot.json \
-  > build-live/current-buyer-approval.csv
+  --output build-live/current-buyer-approval.csv
 ```
 
-Run the export just before buyer review. A stale, future-dated or historical snapshot exits with an error and emits no approval CSV. Use the resulting rows only before their `approval_expires_at` time. The batch `order_ready.csv` preserves the original generation for audit. Confirm supplier timing, availability, pack sizes and minimums before placing an order.
+Run the export just before buyer review and always use the active build's `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. An archived, stale, future-dated or historical snapshot, or a live ledger still needing reconciliation, fails the export. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
 
 ## Freeze and evaluate an unseen retailer block
 
 Prepare a historical sales file with the usual `sku,week,units` schema. For this protocol, prepare separate availability ledgers with `sku,week,status` and an explicit `available` or `unavailable` status. Every modeled SKU-week needs verified coverage. A censored frozen-cohort block stops evaluation so results keep the original cohort.
 
-Before opening the later sales file, set costs, the candidate policy and both success thresholds. Preserve the printed manifest fingerprint in a separate, independently dated validation record. This runnable synthetic exercise freezes both policy families at Q85 with the buffered mean as candidate, a 5% minimum relative improvement in modeled cost, and a 10% maximum simulated unmet-sales rate. On a repeat run use a new output directory.
+Before opening the later sales file, set costs, the candidate, the incumbent and both success thresholds. Preserve the printed manifest fingerprint in a separate, independently dated validation record. Supply opening stock on the first holdout Monday for every frozen SKU and the complete outstanding receipt ledger with each due Monday. These files use the same columns as the batch's inventory and inbound files. Here a header-only opening receipt file declares zero outstanding receipts. The freeze records both input fingerprints and the balances and arrival weeks used for replay. This synthetic exercise uses 60 units of opening stock and 35 dated receipt units. Its Buffered Q85 candidate is paired with Forecast Q85 and with the separate Forecast Q90 incumbent. The thresholds are 5% minimum relative modeled cost improvement and a 10% maximum simulated unmet-sales rate. On a repeat run use a new output directory.
 
 ```bash
 mkdir -p build-validation
@@ -124,6 +130,9 @@ uv run --locked python scripts/prospective_pilot.py freeze \
   --history-availability examples/prospective/history-availability.csv \
   --manifest build-validation/pilot.json --calibration-weeks 8 --test-weeks 4 \
   --policy buffered_baseline --service-quantile 0.85 \
+  --opening-stock examples/prospective/opening-stock.csv \
+  --opening-inbound examples/prospective/opening-inbound.csv \
+  --incumbent-policy forecast --incumbent-quantile 0.90 \
   --minimum-cost-improvement 0.05 --maximum-unmet-unit-rate 0.10
 ```
 
@@ -139,7 +148,9 @@ uv run --locked python scripts/prospective_pilot.py evaluate \
   --output build-validation/results.json
 ```
 
-Evaluation checks the frozen code, dependency versions and history hashes. The JSON reports paired weekly WAPE, protection-window pinball loss, simulated unmet sales units and modeled cost. Read `decision.status` for the threshold outcome. It is `pass` when both criteria pass, `fail` when either criterion fails, and `inconclusive` when a criterion is undefined and neither fails. This synthetic example returns `pass`: Buffered Q85 costs GBP 14.00 with zero simulated unmet units out of 120 observed, compared with GBP 41.56 for Forecast Q85. For a retailer trial, replace all four CSVs with the corresponding retailer inputs and retain the decision separately from any live approval.
+Evaluation checks the frozen code, dependency versions and history hashes. The JSON reports paired WAPE, protection-window pinball loss, simulated unmet sales units, modeled cost and paired weekly difference ranges. These ranges describe the evaluated weeks. Read `decision.status` for the threshold outcome against the same-quantile comparator and `incumbent_decision.status` for the outcome against the incumbent. Both pass in the synthetic example. Buffered Q85 costs GBP 14.00 with zero simulated unmet units out of 120 observed. Forecast Q85 costs GBP 41.96 with 22 unmet and Forecast Q90 costs GBP 32.02 with 15 unmet. Thirty of the 35 opening receipt units are due after the trial. For a retailer trial, supply retailer CSVs, independently verify availability and keep the simulation and the recorded operational service outcome with the pilot record.
+
+Keep retailer manifests in the buyer's private workspace because they contain SKU-level balances and receipt dates. The manifest includes the machine's UTC freeze timestamp. For evidence that the freeze predates opening the holdout, retain the printed digest in the independently dated validation record.
 
 ## Serve the buying snapshot
 

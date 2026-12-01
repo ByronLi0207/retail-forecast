@@ -1,6 +1,7 @@
 """Checks for the figures the buyer sees in the generated handover."""
 
 from pypdf import PdfReader
+import pytest
 
 from retail_forecast.report import write_report
 
@@ -20,7 +21,8 @@ def policy(method, quantile, cost):
     }
 
 
-def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
+@pytest.mark.parametrize("run_mode", ["historical", "live"])
+def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path, run_mode):
     summary = {
         "dataset": "UCI Online Retail II",
         "dataset_url": "https://doi.org/10.24432/C5CG6D",
@@ -41,7 +43,8 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         "interval_level": 0.90,
         "holding_cost": 0.08,
         "shortage_cost": 1.5,
-        "run_mode": "historical",
+        "run_mode": run_mode,
+        "pre_arrival_risk_skus": 1,
         "cost_sensitivity": [
             {
                 "scenario": "low_shortage_cost",
@@ -114,6 +117,12 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     assert "Exponential smoothing scored 24.0% WAPE on these weeks." in diagnostics
     assert "WAPE is total absolute error divided by total observed units." in diagnostics
     assert "The configured 2-week Buffered Q90 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
-    assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics
     assert "strictly after the 2024-07-29 review and before 2024-08-12" in diagnostics
-    assert "Historical scenario quantities are for analysis." in diagnostics
+    if run_mode == "live":
+        assert "2 SKUs triggered activity review after at least 8 trailing zero-sales weeks." in diagnostics
+        assert "Offline quantities are advisory." in diagnostics
+        assert "Export approval from the latest live snapshot" in diagnostics
+    else:
+        assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics
+        assert "Historical scenario quantities are for analysis." in diagnostics
+    assert "1 SKU shows a projected shortage before a dated receipt." in diagnostics

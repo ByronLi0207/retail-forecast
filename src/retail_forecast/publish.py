@@ -32,7 +32,7 @@ def _replace_link(link: Path, target: Path, *, directory: bool = False) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def publish_run(stage: Path, output: Path) -> Path:
+def publish_run(stage: Path, output: Path, *, run_id: str | None = None) -> Path:
     """Keep the old generation visible until all paths can resolve to the new one.
 
     The caller holds the output lock. Readers can resolve current once to pin
@@ -72,7 +72,7 @@ def publish_run(stage: Path, output: Path) -> Path:
             raise ValueError(f"Existing artifact differs from the active run: {path.name}.")
         _replace_link(path, target)
 
-    run = runs / f"run-{uuid4().hex}"
+    run = runs / f"run-{run_id or uuid4().hex}"
     stage.chmod(stat.S_IMODE(runs.stat().st_mode))
     os.replace(stage, run)
     _replace_link(current, run.relative_to(output), directory=True)

@@ -21,12 +21,13 @@ uv run --locked retail-forecast run \
   --receipts-complete-as-of 2024-12-30 \
   --planning-method buffered-mean --service-quantile 0.90
 cat build-pilot/scenario_queue.csv
+uv run --locked pytest -q
 uv run --locked retail-forecast serve --snapshot build-pilot/snapshot.json --port 8001
 # In another terminal:
 curl -fsS http://127.0.0.1:8001/v1/skus/PANTRY-LG
 ```
 
-The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. An unverified ledger holds the quantity. The [runbook](deliverables/RUNBOOK.md) covers current-week approval and a prospective pilot with thresholds on your own data.
+The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](deliverables/RUNBOOK.md) covers the checked export and a prospective pilot with dated balances and buyer thresholds.
 
 ## Results from the public data run
 
@@ -42,6 +43,8 @@ With the same quantile calibration, Forecast Q85 incurred **GBP 2,486 more** mod
 
 Relative to the unbuffered mean, it lowered modeled cost by **GBP 68,239 (35.5%)**, combining the forecast change and the safety buffer. At GBP 0.75 per simulated unmet sales unit, Forecast Q85 was the cheapest tested choice. At GBP 1.50, buffered Q90 was cheapest. Both scenarios charge GBP 0.08 per ending unit-week. The forecast's Q85 target covered **83.2%** of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](deliverables/policy-frontier.csv) and [calibration and cost sensitivity audit](deliverables/run-audit.json).
 
+The demo showcases Forecast Q85 so buyers can follow the selected forecasting model from weekly uncertainty through the calibrated purchase quantity. For a trial, price holding and shortages at the buyer's rates and set an acceptable unmet-sales rate. On development weeks, choose the lowest-cost buffered option that meets that rate, breaking ties by lower unmet sales. Freeze the candidate, the same-quantile forecast comparator and the current buying policy before evaluating unseen weeks. At the public replay rates, an illustrative 10% cap selects Buffered Q90 at 8.2% simulated unmet sales.
+
 ![Policy comparison from the public data run, showing matched Q85 options and shortage cost sensitivity](docs/policy-frontier.png)
 
 The default run evaluates **240 of 4,675 cleaned SKUs** over **16 weekly origins**, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored **55.7% WAPE** versus **57.8%** for the trailing four-week mean, with **0.83 MASE**. The nominal 90% intervals covered **90.0%** of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound **7.7%** of the time and fell below the lower bound **2.2%** of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](deliverables/forecast-metrics.csv) cover all four methods and demand segments.
@@ -56,7 +59,7 @@ High-volume items account for **92.6%** of the 410,920 units in aggregate WAPE. 
 
 The WAPE edge varied across two earlier 16-week blocks added after inspecting the main run. Gradient boosting scored **72.6% versus 71.5%** for the four-week mean, and its Q85 replay cost **GBP 4,934 more** than the matched buffered mean. In the next block, exponential smoothing scored **62.3% versus 64.2%**, and its Q85 replay cost **GBP 893 less**. Each block refits its own training-only cohort and pairs the same SKU-weeks. The second block is the main run's calibration period. The pooled development ranking compares 12 calibrated policies. Across the two blocks, buffered Q85 had the lowest pooled modeled cost, **GBP 216,425.44** with **12.12%** of units unmet, compared with **GBP 220,466.22** and **13.29%** for the configured forecast Q85. The audit records buffered Q85 as a candidate for a later unseen block, with the operational default configured separately. See the [paired calendar-block results](deliverables/calendar-block-validation.json).
 
-A purchase plan shows last sale week, indicative quantity and holds for each SKU. Assumed stock, unattested receipts, unresolved activity flags and thin calibration hold the SKU out of both queues. Historical runs write eligible test quantities to `scenario_queue.csv`. Live approvals also require verified availability for the last four completed weeks. The `export-approval` command checks the saved live snapshot against the business-week expiration before writing an approval CSV. A zero-unit eligible calculation is labeled No order needed.
+A purchase plan shows dated receipts, projected shortages before arrivals, last sale week, indicative quantity and holds. Historical runs write eligible test quantities to `scenario_queue.csv`. Live approvals require verified availability for the last four completed weeks. The offline view is advisory. For buyer review, use the checked `export-approval` command from the active build and use the recorded generation ID to identify current rows.
 
 Both policies update from the same recorded weekly sales even after a simulated stockout. This replay cannot estimate how an actual stockout would change the sales used for future forecasts. The bundled prospective exercise uses synthetic data.
 
@@ -77,7 +80,6 @@ uv run --locked retail-forecast serve --snapshot build/snapshot.json
 # In another terminal:
 curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS 'http://127.0.0.1:8000/v1/skus/21212?on_hand=200&on_order=100'
-uv run --locked pytest
 ```
 
 The override supplies both inventory counts at the forecast review date and recalculates the indicative order. The response labels overrides as scenario inventory, preserves saved stock provenance and holds the trial quantity. Use receipts due strictly after the displayed review date and before the displayed exclusive cutoff. Visit `http://127.0.0.1:8000/docs` for the OpenAPI interface. To serve the static demo, point GitHub Pages at the `docs/` folder or open its `index.html` locally. The API, batch run and dashboard use CPU and require no account or API key.
