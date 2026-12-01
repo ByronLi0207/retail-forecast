@@ -41,6 +41,16 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
         "interval_level": 0.90,
         "holding_cost": 0.08,
         "shortage_cost": 1.5,
+        "run_mode": "historical",
+        "cost_sensitivity": [
+            {
+                "scenario": "low_shortage_cost",
+                "shortage_cost_per_unit": 0.75,
+                "lowest_cost_policy": "forecast",
+                "lowest_cost_quantile": 0.85,
+                "lowest_total_cost": 620,
+            },
+        ],
     }
     winner = {
         "model": "exponential_smoothing",
@@ -87,9 +97,14 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     reader = PdfReader(path)
     assert len(reader.pages) == 2
     buyer, diagnostics = [" ".join(page.extract_text().split()) for page in reader.pages]
+    assert "FORECAST Q85 GBP 1,200" in buyer
+    assert "BUFFERED Q85 GBP 1,000" in buyer
+    assert buyer.index("FORECAST Q85 GBP") < buyer.index("BUFFERED Q85 GBP") < buyer.index("CHEAPEST TESTED GBP")
     assert "CHEAPEST TESTED GBP 900 Buffered Q90" in buyer
-    assert "CONFIGURED POLICY GBP 1,000 Buffered Q85" in buyer
-    assert "FORECAST Q90 GBP 950" in buyer
+    assert "Buffered Q85 is configured" in buyer
+    assert "GBP 0.75 per unit favors Forecast Q85 (GBP 620)" in buyer
+    assert "GBP 1.50 favors Buffered Q90 (GBP 900)" in buyer
+    assert "Simulated unmet sales units" in buyer
     assert "3 of 8 cleaned SKUs" in buyer
     assert "Retailer weekly sales" in buyer
     assert "Online Retail II" not in buyer
@@ -100,3 +115,4 @@ def test_buffered_purchase_plan_uses_its_own_replay_and_coverage(tmp_path):
     assert "The configured 2-week Buffered Q85 target covered 75.0% of 8 settled held-out outcomes." in diagnostics
     assert "2 SKU proposals require review for at least 8 trailing zero-sales weeks." in diagnostics
     assert "strictly after the 2024-07-29 review and before 2024-08-12" in diagnostics
+    assert "Historical scenario quantities are for analysis." in diagnostics

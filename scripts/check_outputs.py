@@ -20,7 +20,10 @@ INTEGER_COLUMNS = {
 }
 LABEL_COLUMNS = {"model", "segment", "policy", "pareto"}
 EXCLUSION_REASONS = {"insufficient_positive_history", "late_first_sale", "segment_cap", "confirmed_unavailability"}
-HOLD_REASONS = {"assumed_stock", "activity_review", "thin_calibration", "what_if", "unverified_snapshot"}
+HOLD_REASONS = {
+    "assumed_stock", "activity_review", "thin_calibration", "unverified_receipts",
+    "stale_snapshot", "what_if", "unverified_snapshot",
+}
 MAX_ON_HAND = 999_999_999
 MAX_ON_ORDER = 3_999_999_996
 
@@ -157,30 +160,44 @@ def compare_release(directory, data, release, calendar_blocks=None):
     print("README headline figures and replay table match the benchmark artifacts.")
 
 
-def order_ready_rows(snapshot):
-    rows = []
+def approval_rows(snapshot):
+    ready_rows = []
+    scenario_rows = []
     summary = snapshot["summary"]
+    mode = summary["run_mode"]
+    assert mode in {"historical", "live"}
     for item in snapshot["skus"]:
         reasons = item["hold_reasons"]
         ready = item["order_ready_quantity"]
+        scenario = item["scenario_quantity"]
+        status = item["order_status"]
+        indicative = item["order_quantity"]
         assert isinstance(reasons, list) and set(reasons) <= HOLD_REASONS and len(reasons) == len(set(reasons))
         assert ("assumed_stock" in reasons) == (item["inventory_source"] == "assumed")
         assert ("activity_review" in reasons) == item["review_required"]
+        assert item["receipt_source"] in {"provided", "confirmed_zero", "unverified"}
+        assert ("unverified_receipts" in reasons) == (item["receipt_source"] == "unverified")
         settled = item["protection_calibration_n"]
         rank = math.ceil((settled + 1) * summary["service_quantile"])
         enough = item["protection_calibration_weeks"] >= summary["minimum_protection_origins"] and rank <= settled
         assert ("thin_calibration" in reasons) == (not enough)
         if reasons:
-            assert item["order_status"] == "hold" and ready is None
+            assert status == "hold" and ready is None and scenario is None
             continue
-        assert item["order_status"] == "ready_for_approval" and ready == item["order_quantity"]
-        if ready > 0:
-            rows.append({
-                "sku": item["sku"],
-                "review_week": summary["forecast_week"],
-                "order_ready_quantity": ready,
-            })
-    return sorted(rows, key=lambda row: row["sku"])
+        assert item["inventory_source"] == "provided" and item["inventory_as_of"] == summary["forecast_week"]
+        assert item["receipt_source"] != "unverified"
+        if indicative == 0:
+            assert status == "no_order" and ready is None and scenario is None
+            continue
+        assert indicative > 0
+        record = {"sku": item["sku"], "review_week": summary["forecast_week"]}
+        if mode == "historical":
+            assert status == "scenario_ready" and ready is None and scenario == indicative
+            scenario_rows.append({**record, "scenario_quantity": scenario})
+        else:
+            assert status == "ready_for_approval" and ready == indicative and scenario is None
+            ready_rows.append({**record, "order_ready_quantity": ready})
+    return sorted(ready_rows, key=lambda row: row["sku"]), sorted(scenario_rows, key=lambda row: row["sku"])
 
 
 def main(directory: Path) -> dict:
@@ -194,6 +211,7 @@ def main(directory: Path) -> dict:
     exclusions = pd.read_csv(directory / "cohort_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
     stock_exclusions = pd.read_csv(directory / "stock_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
     ready = pd.read_csv(directory / "order_ready.csv", dtype={"sku": "string"}, keep_default_na=False)
+    scenarios = pd.read_csv(directory / "scenario_queue.csv", dtype={"sku": "string"}, keep_default_na=False)
     forecasts = pd.read_csv(directory / "forecasts.csv")
     metrics = pd.read_csv(directory / "metrics.csv")
     policies = pd.read_csv(directory / "policy_frontier.csv")
@@ -224,33 +242,52 @@ def main(directory: Path) -> dict:
     assert policies["units"].nunique() == 1
     assert (plan["order_quantity"] == (plan["target_stock"] - plan["on_hand"] - plan["on_order"]).clip(lower=0)).all()
     assert list(ready.columns) == ["sku", "review_week", "order_ready_quantity"]
+    assert list(scenarios.columns) == ["sku", "review_week", "scenario_quantity"]
+    assert audit["order_review"]["run_mode"] == summary["run_mode"]
     assert len(ready) == audit["order_review"]["rows_ready_for_approval"]
+    assert len(scenarios) == audit["order_review"]["scenario_queue_rows"]
     assert ({row["sku"]: row["order_status"] for row in snapshot["skus"]} == plan.set_index("sku")["order_status"].to_dict())
     assert sum(row["order_status"] == "hold" for row in snapshot["skus"]) == summary["held_skus"]
-    compare_payloads(ready.sort_values("sku").to_dict(orient="records"), order_ready_rows(snapshot), "order_ready.csv")
+    expected_ready, expected_scenarios = approval_rows(snapshot)
+    compare_payloads(ready.sort_values("sku").to_dict(orient="records"), expected_ready, "order_ready.csv")
+    compare_payloads(scenarios.sort_values("sku").to_dict(orient="records"), expected_scenarios, "scenario_queue.csv")
     embedded = dashboard_data(html)
     compare_payloads(embedded, snapshot, "generated dashboard/snapshot")
 
     with TestClient(create_app(snapshot_path)) as client:
-        sku = snapshot["skus"][0]
+        sku = next(
+            (item for item in snapshot["skus"] if item["order_status"] in {"scenario_ready", "ready_for_approval"}),
+            snapshot["skus"][0],
+        )
         response = client.get("/healthz")
         assert response.status_code == 200 and response.json()["sku_count"] == len(plan)
         url = f"/v1/skus/{sku['sku']}"
         response = client.get(url)
         assert response.status_code == 200
-        for field in ("order_quantity", "order_status", "hold_reasons", "order_ready_quantity"):
-            compare_payloads(response.json()[field], sku[field], f"SKU API {field}")
+        saved = response.json()
+        for field in ("order_quantity", "order_status", "hold_reasons", "order_ready_quantity", "scenario_quantity"):
+            compare_payloads(saved[field], sku[field], f"SKU API {field}")
+        assert saved["saved_inventory_source"] == saved["inventory_source"] == sku["inventory_source"]
+        assert saved["saved_inventory_as_of"] == saved["inventory_as_of"] == sku["inventory_as_of"]
+        assert saved["saved_receipt_source"] == saved["receipt_source"] == sku["receipt_source"]
         updated = client.get(url, params={"on_hand": MAX_ON_HAND, "on_order": MAX_ON_ORDER})
         assert updated.status_code == 200
         override = updated.json()
         assert override["order_quantity"] == max(0, sku["target_stock"] - MAX_ON_HAND - MAX_ON_ORDER)
         assert override["order_status"] == "hold" and "what_if" in override["hold_reasons"]
-        assert override["order_ready_quantity"] is None
+        assert override["order_ready_quantity"] is None and override["scenario_quantity"] is None
+        assert override["inventory_source"] == override["receipt_source"] == "scenario"
+        for field in ("saved_inventory_source", "saved_inventory_as_of", "saved_receipt_source"):
+            assert override[field] == saved[field]
+        restored = client.get(url)
+        assert restored.status_code == 200
+        compare_payloads(restored.json(), saved, "SKU API saved snapshot after override")
         assert client.get(url, params={"on_hand": MAX_ON_HAND + 1, "on_order": 0}).status_code == 422
         assert client.get(url, params={"on_hand": 0, "on_order": MAX_ON_ORDER + 1}).status_code == 422
     print(
         f"Verified {len(plan)} SKU plans, {len(exclusions)} cohort exclusions, {len(backtest)} backtest rows, "
-        f"{len(ready)} positive order-ready rows, {len(policies)} policies, 2 PDF pages and 5 API calls."
+        f"{len(ready)} order-ready rows, {len(scenarios)} scenario rows, {len(policies)} policies, "
+        "2 PDF pages and 6 API calls."
     )
     return embedded
 

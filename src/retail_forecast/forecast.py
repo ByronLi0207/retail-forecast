@@ -71,7 +71,7 @@ def _sku_segments(data, history):
     regular_volume = history.sum().loc[~intermittent].sort_values(
         ascending=False, kind="stable"
     )
-    high_volume = regular_volume.index[:ceil(len(regular_volume) / 4)]
+    high_volume = regular_volume.index[:ceil(len(regular_volume) / 5)]
     segments = pd.Series("long_tail", index=history.columns)
     segments.loc[intermittent] = "intermittent"
     segments.loc[high_volume] = "high_volume"
@@ -220,7 +220,7 @@ def _forecast_rows(
 
     results = pd.concat(frames, ignore_index=True)
     current = results.loc[results["week"].eq(dates[-1])].drop(
-        columns=["actual", "mase_scale", "protection_actual"]
+        columns=["actual", "mase_scale", "protection_actual"], errors="ignore"
     )
     backtest = results.loc[results["week"].ne(dates[-1])]
     return backtest.reset_index(drop=True), current.reset_index(drop=True)
@@ -258,6 +258,8 @@ def _metric_rows(backtest):
 
 
 def _protection_diagnostics(backtest, winner, levels):
+    if backtest.empty:
+        return []
     settled = backtest.loc[backtest["model"].eq(winner)].dropna(subset=["protection_actual"])
     rows = []
     for segment in ("all", *SEGMENTS):
@@ -297,9 +299,12 @@ def run_forecast(
     Protection calibration weeks count distinct settled origins in that dense panel pool.
     Reported coverage is empirical because panel errors may be serially and
     cross-sectionally dependent.
+
+    Use zero test weeks to select a model from known history and forecast the next
+    week without evaluating any test outcomes.
     """
-    if calibration_weeks < 1 or test_weeks < 1 or lead_weeks < 0:
-        raise ValueError("Calibration and test weeks must be positive and lead weeks nonnegative")
+    if calibration_weeks < 1 or test_weeks < 0 or lead_weeks < 0:
+        raise ValueError("Calibration weeks must be positive; test and lead weeks must be nonnegative")
     horizon = lead_weeks + 1
     if horizon > calibration_weeks:
         raise ValueError("Calibration weeks must be at least the lead-plus-review horizon")

@@ -1,4 +1,5 @@
 from pathlib import Path
+from datetime import date
 import csv
 import hashlib
 import json
@@ -106,13 +107,15 @@ def test_positive_approval_queue_excludes_assumed_and_unmatched_rows(tmp_path):
     output = tmp_path / "build"
     payload = run_pipeline(
         output, tmp_path / "cache", weekly_sales_path=example,
-        inventory_path=stock, availability_path=availability,
+        inventory_path=stock, availability_path=availability, no_open_receipts=True,
     )
     plan = next(row for row in payload["skus"] if row["sku"] == "PANTRY-LG")
-    assert plan["order_status"] == "ready_for_approval" and plan["order_ready_quantity"] > 0
+    assert plan["order_status"] == "scenario_ready" and plan["scenario_quantity"] > 0
+    assert plan["order_ready_quantity"] is None
     assert all("assumed_stock" in row["hold_reasons"] for row in payload["skus"] if row["sku"] != "PANTRY-LG")
-    assert list(csv.DictReader((output / "order_ready.csv").open())) == [{
-        "sku": "PANTRY-LG", "review_week": "2024-12-30", "order_ready_quantity": str(plan["order_quantity"]),
+    assert list(csv.DictReader((output / "order_ready.csv").open())) == []
+    assert list(csv.DictReader((output / "scenario_queue.csv").open())) == [{
+        "sku": "PANTRY-LG", "review_week": "2024-12-30", "scenario_quantity": str(plan["order_quantity"]),
     }]
     assert list(csv.DictReader((output / "stock_exclusions.csv").open())) == [{
         "sku": "OUTSIDE", "source": "inventory", "week": "2024-12-30", "reason": "not_in_sales",
@@ -130,7 +133,7 @@ def test_one_sku_q95_is_indicative_when_the_residual_count_is_thin(tmp_path):
     stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,0\n")
     payload = run_pipeline(
         tmp_path / "build", tmp_path / "cache", RunSettings(service_quantile=0.95),
-        weekly_sales_path=sales, inventory_path=stock,
+        weekly_sales_path=sales, inventory_path=stock, no_open_receipts=True,
     )
     plan = payload["skus"][0]
     assert plan["protection_calibration_weeks"] == 16
@@ -152,6 +155,58 @@ def test_large_valid_receipts_round_trip_through_batch_and_api(tmp_path):
     )
     with TestClient(create_app(output / "snapshot.json")) as client:
         stored = client.get("/v1/skus/PANTRY-LG").json()
-        assert stored["on_order"] == 1_800_000_000 and stored["order_ready_quantity"] == 0
+        assert stored["on_order"] == 1_800_000_000 and stored["order_ready_quantity"] is None
+        assert stored["order_status"] == "no_order"
         trial = client.get("/v1/skus/PANTRY-LG", params={"on_hand": 0, "on_order": stored["on_order"]})
         assert trial.status_code == 200 and trial.json()["order_ready_quantity"] is None
+
+
+def test_missing_receipt_ledger_holds_and_live_requires_current_review(tmp_path, monkeypatch):
+    example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    inventory = Path(__file__).resolve().parents[1] / "examples" / "inventory.csv"
+    output = tmp_path / "build"
+    payload = run_pipeline(output, tmp_path / "cache", weekly_sales_path=example, inventory_path=inventory)
+    item = next(item for item in payload["skus"] if item["sku"] == "PANTRY-LG")
+    assert item["hold_reasons"] == ["unverified_receipts"]
+    assert item["order_ready_quantity"] is None and item["scenario_quantity"] is None
+
+    monkeypatch.setattr("retail_forecast.pipeline.current_review_week", lambda: date(2025, 1, 6))
+    with pytest.raises(ValueError, match="2025-01-06"):
+        run_pipeline(
+            output, tmp_path / "cache", RunSettings(run_mode="live"),
+            weekly_sales_path=example, inventory_path=inventory, no_open_receipts=True,
+        )
+    assert list(csv.DictReader((output / "order_ready.csv").open())) == []
+
+
+def test_fresh_live_date_uses_shared_approval_and_stale_snapshot_holds(tmp_path, monkeypatch):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = tmp_path / "build"
+    monkeypatch.setattr("retail_forecast.pipeline.current_review_week", lambda: date(2024, 12, 30))
+    monkeypatch.setattr("retail_forecast.api.current_review_week", lambda: date(2024, 12, 30))
+    run_pipeline(
+        output, tmp_path / "cache", RunSettings(run_mode="live"),
+        weekly_sales_path=examples / "weekly_sales.csv", inventory_path=examples / "inventory.csv",
+        inbound_path=examples / "inbound.csv",
+    )
+    row = next(csv.DictReader((output / "order_ready.csv").open()))
+    assert row["sku"] == "PANTRY-LG" and int(row["order_ready_quantity"]) > 0
+    assert list(csv.DictReader((output / "scenario_queue.csv").open())) == []
+    with TestClient(create_app(output / "snapshot.json")) as client:
+        saved = client.get("/v1/skus/PANTRY-LG").json()
+        assert saved["order_status"] == "ready_for_approval"
+        assert saved["order_ready_quantity"] == int(row["order_ready_quantity"])
+        trial = client.get("/v1/skus/PANTRY-LG", params={"on_hand": 0, "on_order": 0}).json()
+        assert trial["inventory_source"] == "scenario" and trial["saved_inventory_source"] == "provided"
+        assert trial["receipt_source"] == "scenario" and trial["saved_receipt_source"] == "provided"
+        assert trial["saved_inventory_as_of"] == "2024-12-30" and trial["order_ready_quantity"] is None
+        monkeypatch.setattr("retail_forecast.api.current_review_week", lambda: date(2025, 1, 6))
+        expired = client.get("/v1/skus/PANTRY-LG").json()
+        assert expired["hold_reasons"] == ["stale_snapshot"] and expired["order_ready_quantity"] is None
+
+    snapshot = output / "snapshot.json"
+    modified = json.loads(snapshot.read_text())
+    next(item for item in modified["skus"] if item["sku"] == "PANTRY-LG")["protection_calibration_weeks"] = 1
+    snapshot.write_text(json.dumps(modified))
+    with TestClient(create_app(snapshot)) as client:
+        assert client.get("/v1/skus/PANTRY-LG").status_code == 503

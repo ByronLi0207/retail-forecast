@@ -2,6 +2,9 @@
 
 const run = JSON.parse(document.getElementById("run-data").textContent);
 const {summary = {}, skus = [], policies = [], metrics = []} = run;
+const hasUciCredit = summary.dataset_url === "https://doi.org/10.24432/C5CG6D" ||
+  (!Object.hasOwn(summary, "dataset_url") && ["Online Retail II", "UCI Online Retail II"].includes(summary.dataset));
+const runMode = summary.run_mode || (hasUciCredit ? "historical" : null);
 const $ = id => document.getElementById(id);
 const write = (id, value) => { $(id).textContent = value; };
 const dash = "\u2014";
@@ -37,8 +40,16 @@ const holdNames = {
   assumed_stock: "Assumed stock",
   activity_review: "Activity review required",
   thin_calibration: "Thin calibration history",
+  unverified_receipts: "Unverified receipts",
+  stale_snapshot: "Stale snapshot",
   what_if: "What-if inventory",
   unverified_snapshot: "Unverified snapshot"
+};
+const orderLabels = {
+  hold: ["On hold", "Indicative order quantity"],
+  no_order: ["No order needed", "Snapshot order quantity"],
+  scenario_ready: ["Historical scenario", "Scenario order quantity"],
+  ready_for_approval: ["Ready for approval", "Suggested purchase order"]
 };
 
 function format(value, formatter = number) {
@@ -158,9 +169,9 @@ function policyChart() {
   const x = value => left + (right - left) * value / costTicks.at(-1);
   const y = value => bottom - (bottom - top) * value / lostTicks.at(-1);
 
-  const svg = chart(host, width, height, "Simulated holding cost and unfilled unit demand by policy. Data below the chart.");
+  const svg = chart(host, width, height, "Holding cost and simulated unmet sales units by policy. Data below the chart.");
   horizontalGrid(svg, lostTicks, left, right, y, value => format(value, percent));
-  addSvg(svg, "text", {x: left, y: 15, class: "chart-label axis-name"}, "Unfilled unit demand");
+  addSvg(svg, "text", {x: left, y: 15, class: "chart-label axis-name"}, "Simulated unmet sales units (%)");
   for (const cost of costTicks) {
     addSvg(svg, "line", {x1: x(cost), x2: x(cost), y1: bottom, y2: bottom + 4, class: "gridline"});
     addSvg(svg, "text", {x: x(cost), y: bottom + 18, "text-anchor": "middle", class: "chart-label"}, format(cost, currency));
@@ -176,7 +187,7 @@ function policyChart() {
   for (const item of plotted) {
     const cx = x(item.holding_cost);
     const cy = y(item.lost_unit_rate);
-    if (isSelectedPolicy(item)) addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo"});
+    if (isMatchedQ85(item)) addSvg(svg, "circle", {cx, cy, r: 10, class: "selected-halo"});
     let point;
     if (item.policy === "baseline") {
       point = addSvg(svg, "rect", {x: cx - 5, y: cy - 5, width: 10, height: 10, transform: `rotate(45 ${cx} ${cy})`, class: "baseline-point"});
@@ -188,7 +199,7 @@ function policyChart() {
     const label = Number.isFinite(item.quantile)
       ? `${policyNames[item.policy]}, ${format(item.quantile, percent)} target`
       : policyNames[item.policy];
-    addSvg(point, "title", {}, `${label}: ${format(item.holding_cost, currency)} holding, ${format(item.lost_unit_rate, percent)} unfilled`);
+    addSvg(point, "title", {}, `${label}: ${format(item.holding_cost, currency)} holding, ${format(item.lost_unit_rate, percent)} simulated unmet sales units`);
   }
 }
 
@@ -198,6 +209,10 @@ function matchesSnapshotTarget(item) {
 
 function isSelectedPolicy(item) {
   return item.policy === (summary.planning_policy || "forecast") && matchesSnapshotTarget(item);
+}
+
+function isMatchedQ85(item) {
+  return item.quantile === 0.85 && ["forecast", "buffered_baseline"].includes(item.policy);
 }
 
 function policyLabel(item) {
@@ -216,6 +231,21 @@ const inventoryFields = [
 let inventorySku = null;
 let inventoryIsTrial = false;
 
+function localMonday() {
+  const now = new Date();
+  now.setDate(now.getDate() - (now.getDay() + 6) % 7);
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, "0")).join("-");
+}
+
+function snapshotOrderStatus(product, order) {
+  const status = product.order_status;
+  if (status === "no_order" && order === 0) return status;
+  if (!Number.isSafeInteger(order) || order <= 0) return "hold";
+  if (status === "scenario_ready" && runMode === "historical" && product.scenario_quantity === order) return status;
+  if (status === "ready_for_approval" && runMode === "live" && product.order_ready_quantity === order) return status;
+  return "hold";
+}
+
 function updateOrder() {
   const product = catalog.get(select.value);
   if (!product) return;
@@ -231,21 +261,30 @@ function updateOrder() {
   const order = !inventoryIsTrial && Number.isSafeInteger(product.order_quantity)
     ? product.order_quantity
     : Math.max(0, product.target_stock - onHand - inbound);
-  const ready = !inventoryIsTrial && valid && product.order_status === "ready_for_approval"
-    && Number.isSafeInteger(product.order_ready_quantity);
+  const stale = runMode === "live" && localMonday() !== summary.forecast_week;
+  const state = inventoryIsTrial || !valid || stale ? "hold" : snapshotOrderStatus(product, order);
   const reasons = new Set(Array.isArray(product.hold_reasons) ? product.hold_reasons : []);
-  if (!product.order_status || (!ready && !inventoryIsTrial && !reasons.size)) reasons.add("unverified_snapshot");
+  if (stale) reasons.add("stale_snapshot");
+  if (state === "hold" && !inventoryIsTrial && !reasons.size) reasons.add("unverified_snapshot");
   if (inventoryIsTrial) reasons.add("what_if");
   const status = $("order-status");
-  status.dataset.status = ready ? "ready_for_approval" : "hold";
-  status.textContent = ready ? "Ready for approval" : "On hold";
-  write("order-heading", ready ? "Suggested purchase order" : "Indicative order quantity");
-  $("hold-reasons").hidden = ready;
+  status.dataset.status = state;
+  const [label, heading] = orderLabels[state];
+  status.textContent = label;
+  write("order-heading", heading);
+  $("hold-reasons").hidden = state !== "hold";
   write("hold-reasons", [...reasons].map(reason => name(reason, holdNames)).join(" / "));
-  write("order-ready-quantity", format(ready ? product.order_ready_quantity : null, integer));
+  const scenario = state === "scenario_ready";
+  $("scenario-quantity-group").hidden = !scenario;
+  write("scenario-quantity", format(scenario ? product.scenario_quantity : null, integer));
+  write("order-ready-quantity", format(state === "ready_for_approval" ? product.order_ready_quantity : null, integer));
   write("order-quantity", format(valid ? order : null, integer));
   $("order-units").hidden = !valid;
   write("inventory-error", errors.join(" "));
+  const inputSource = $("inventory-input-source");
+  inputSource.dataset.source = inventoryIsTrial ? "scenario" : product.inventory_source || "unknown";
+  inputSource.hidden = !inventoryIsTrial;
+  inputSource.textContent = inventoryIsTrial ? "Using what-if balances." : "";
 }
 
 function resetInventory() {
@@ -281,7 +320,7 @@ function renderProduct() {
     write(field.replaceAll("_", "-"), format(product[field], integer));
   }
   let source = product.inventory_source === "provided"
-    ? "Snapshot inventory was supplied for this SKU. Trial balances are temporary."
+    ? "Saved inventory was supplied for this SKU."
     : "Snapshot inventory is assumed. Confirm balances before ordering.";
   if (product.inventory_source === "provided" && product.inventory_as_of) {
     source += ` Inventory as of ${date(product.inventory_as_of)}.`;
@@ -289,7 +328,9 @@ function renderProduct() {
   if (product.inventory_source === "provided" && product.inbound_after_protection > 0) {
     source += ` Excludes ${format(product.inbound_after_protection, integer)} later inbound units.`;
   }
-  write("inventory-source", source);
+  const savedSource = $("inventory-source");
+  savedSource.dataset.source = product.inventory_source || "unknown";
+  savedSource.textContent = source;
   const history = product.history || [];
   write("history-range", history.length
     ? `${date(history[0].week)} to ${date(history.at(-1).week)} observed`
@@ -318,26 +359,33 @@ function filterCatalog() {
 
 function renderPolicies() {
   const table = $("policy-table");
-  policies.forEach(item => {
+  const forecast = policies.find(item => item.policy === "forecast" && isMatchedQ85(item));
+  const buffered = policies.find(item => item.policy === "buffered_baseline" && isMatchedQ85(item));
+  const demo = hasUciCredit && runMode === "historical";
+  const forecastHeading = demo ? "Forecast Q85 (demo default)" : "Forecast Q85";
+  const leading = [forecast, buffered].filter(Boolean);
+  [...leading, ...policies.filter(item => !isMatchedQ85(item))].forEach(item => {
     const selected = isSelectedPolicy(item);
-    const label = selected ? `${policyNames[item.policy]} (snapshot)` : policyNames[item.policy];
+    let label = item === forecast ? forecastHeading : item === buffered ? "Buffered Q85" : policyNames[item.policy];
+    if (selected) label += " (configured)";
     row(table, [
       label, format(item.quantile, percent), format(item.stockout_rate, percent),
       format(item.lost_unit_rate, percent), format(item.holding_cost, currency), format(item.total_cost, currency)
     ], selected);
   });
   $("buffered-legend").hidden = !policies.some(item => item.policy === "buffered_baseline");
+  $("matched-legend").hidden = !leading.length;
   const costed = policies.filter(item => Number.isFinite(item.total_cost));
   const cheapest = costed.reduce((best, item) => best && best.total_cost <= item.total_cost ? best : item, null);
   const chosen = policies.find(isSelectedPolicy);
-  const forecast90 = policies.find(item => item.policy === "forecast" && item.quantile === 0.90);
-  for (const [heading, item] of [["Cheapest tested", cheapest], ["Configured policy", chosen], ["Forecast Q90", forecast90]]) {
+  for (const [heading, item] of [[forecastHeading, forecast], ["Buffered Q85", buffered], ["Cheapest tested", cheapest]]) {
     if (!item) continue;
     const card = document.createElement("div");
     card.className = "panel";
+    const rate = `${format(item.lost_unit_rate, percent)} simulated unmet sales units`;
     for (const [tag, text] of [
       ["dt", heading], ["dd", format(item.total_cost, currency)],
-      ["dd", `${policyLabel(item)} | ${format(item.lost_unit_rate, percent)} unmet units`]
+      ["dd", heading === "Cheapest tested" ? `${policyLabel(item)} | ${rate}` : rate]
     ]) {
       const field = document.createElement(tag);
       field.textContent = text;
@@ -345,15 +393,21 @@ function renderPolicies() {
     }
     $("policy-decisions").append(card);
   }
-  const baseline = policies.find(item => item.policy === "baseline");
-  const forecast = policies.find(item => item.policy === "forecast" && matchesSnapshotTarget(item));
-  const buffered = policies.find(item => item.policy === "buffered_baseline" && matchesSnapshotTarget(item));
-  if (forecast) {
-    const outcome = item => `${format(item.holding_cost, currency)} holding cost and ${format(item.lost_unit_rate, percent)} unfilled demand`;
-    const comparison = [`At the snapshot's ${format(forecast.quantile, percent)} protection target, the forecast policy yields ${outcome(forecast)}.`];
-    if (buffered) comparison.push(`At the same target, the buffered baseline yields ${outcome(buffered)}.`);
-    if (baseline) comparison.push(`The unbuffered baseline yields ${outcome(baseline)}.`);
-    write("policy-highlight", comparison.join(" "));
+  const comparison = [];
+  if (forecast && buffered) {
+    const delta = format(forecast.total_cost - buffered.total_cost, currency);
+    comparison.push(`At matched Q85, forecast minus buffered cost is ${delta}.`);
+  }
+  if (chosen) comparison.push(`${policyLabel(chosen)} is configured for this snapshot.`);
+  write("policy-highlight", comparison.join(" "));
+  const sensitivity = run.cost_sensitivity || summary.cost_sensitivity || [];
+  const low = sensitivity.find(scenario => scenario.scenario === "low_shortage_cost");
+  if (low && cheapest) {
+    const lowPolicy = policyLabel({policy: low.lowest_cost_policy, quantile: low.lowest_cost_quantile});
+    write("policy-sensitivity",
+      `At ${format(low.shortage_cost_per_unit, costRate)} shortage cost per unit, ${lowPolicy} is cheapest (${format(low.lowest_total_cost, currency)}). ` +
+      `At ${format(summary.shortage_cost, costRate)}, ${policyLabel(cheapest)} is cheapest (${format(cheapest.total_cost, currency)}).`
+    );
   }
   policyChart();
 }
@@ -372,6 +426,10 @@ function renderMetrics() {
 }
 
 write("forecast-week", date(summary.forecast_week));
+if (runMode) {
+  $("run-mode-group").hidden = false;
+  write("run-mode", runMode === "live" ? "Live" : "Historical");
+}
 const modeled = format(summary.training_skus ?? skus.length, integer);
 write("sku-count", Number.isFinite(summary.clean_skus) ? `${modeled} of ${format(summary.clean_skus, integer)} cleaned` : modeled);
 $("missing-data").hidden = Boolean(skus.length);
@@ -394,6 +452,7 @@ if (skus.length) {
     });
   }
   $("inventory-reset").addEventListener("click", resetInventory);
+  if (runMode === "live") window.addEventListener("focus", updateOrder);
   filterCatalog();
 }
 const period = `Weeks starting ${date(summary.test_start)} through ${date(summary.test_end)}.`;
@@ -415,8 +474,6 @@ if (metrics.length) {
   dropdown.addEventListener("change", renderMetrics);
   renderMetrics();
 }
-const hasUciCredit = summary.dataset_url === "https://doi.org/10.24432/C5CG6D" ||
-  (!Object.hasOwn(summary, "dataset_url") && ["Online Retail II", "UCI Online Retail II"].includes(summary.dataset));
 if (hasUciCredit) {
   $("data-credit").hidden = false;
 } else if (summary.dataset) {

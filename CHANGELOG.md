@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Review round 4
+
+- Shared approval eligibility between batch and API, required verified receipts, and added distinct no-order and historical scenario states.
+- Gated live approval export on the current review week and labeled overrides as scenario stock with saved provenance.
+- Added a reproducible frozen-cohort comparison on separate, verified later sales weeks.
+- Led the buyer views with matched Q85 results, clarified the simulated-sales measure, and added a dated quick start and policy-frontier image.
+
 ### Review round 3
 
 - Separated indicative quantities from the buyer approval queue and held assumed stock, activity flags, thin calibration, and what-if overrides.

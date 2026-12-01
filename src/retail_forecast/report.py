@@ -106,7 +106,7 @@ def _cards(pdf, cards):
 
 def _tradeoff(pdf, policies, highlighted):
     x0, y0, width, height = LEFT + 55, 190, WIDTH - 74, 112
-    _line(pdf, LEFT, 326, "Holding cost vs. unmet units", 12, bold=True)
+    _line(pdf, LEFT, 326, "Holding cost vs. simulated unmet sales units", 12, bold=True)
     if any(row["lost_unit_rate"] is None for row in policies):
         _paragraph(pdf, 309, "No held-out sales units were available for the rate comparison.")
         return
@@ -167,6 +167,8 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         row for row in policies if row["policy"] == planning_policy and row["quantile"] == summary["service_quantile"]
     )
     cheapest = min(policies, key=lambda row: row["total_cost"])
+    forecast85 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.85)
+    buffered85 = next(row for row in policies if row["policy"] == "buffered_baseline" and row["quantile"] == 0.85)
     forecast90 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.90)
     planning_model = summary.get("planning_model") or summary["model"]
     comparison_model = summary["model"] if planning_model == "trailing_mean" else "trailing_mean"
@@ -178,7 +180,6 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     if benchmark and comparison_model != planning_model:
         label = MODEL_NAMES.get(comparison_model, comparison_model)
         comparison_note = f" {label} scored {_pct(benchmark['wape'])} WAPE on these weeks."
-    quantile = chosen["quantile"] * 100
     protection = summary["lead_weeks"] + summary["review_weeks"]
     public_source = summary.get("dataset_url") == "https://doi.org/10.24432/C5CG6D" or (
         "dataset_url" not in summary and summary["dataset"] in {"Online Retail II", "UCI Online Retail II"}
@@ -192,41 +193,54 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     cohort = f"{summary['training_skus']:,} modeled SKUs"
     if summary.get("clean_skus") is not None:
         cohort = f"{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs"
-    _header(pdf, 1, "Replenishment results", f"{cohort}  |  Rolling replay  |  {dates}", source)
+    _header(pdf, 1, "Replenishment results", f"{cohort}  |  Retrospective replay  |  {dates}", source)
+    demo_label = "FORECAST Q85 / DEMO DEFAULT" if public_source else "FORECAST Q85"
     decisions = (
+        (demo_label, forecast85),
+        ("BUFFERED Q85", buffered85),
         ("CHEAPEST TESTED", cheapest),
-        ("CONFIGURED POLICY", chosen),
-        ("FORECAST Q90", forecast90),
     )
     _cards(
         pdf,
         [
-            (role, _money(row["total_cost"]), f"{_policy_name(row)}  |  {_pct(row['lost_unit_rate'])} unmet")
+            (
+                role,
+                _money(row["total_cost"]),
+                f"{_policy_name(row)}  |  {_pct(row['lost_unit_rate'])} unmet"
+                if role == "CHEAPEST TESTED" else f"{_pct(row['lost_unit_rate'])} simulated unmet sales units",
+            )
             for role, row in decisions
         ]
     )
 
     _line(pdf, LEFT, 581, "Decision for the buying team", 12, bold=True)
+    delta = forecast85["total_cost"] - buffered85["total_cost"]
+    rates = forecast85["lost_unit_rate"], buffered85["lost_unit_rate"]
+    change = (
+        f" The simulated unmet sales rate difference is {_delta((rates[0] - rates[1]) * 100, ' pp')}."
+        if None not in rates else ""
+    )
     _paragraph(
         pdf,
         570,
-        f"{_policy_name(chosen)} is configured for the purchase plan and targets {protection} weeks of sales. "
-        f"{_policy_name(cheapest)} has the lowest tested total cost under the stated assumptions. "
-        "The retrospective replay uses the same recorded sales and opening stock across policies.",
+        f"At matched Q85, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} "
+        f"{_policy_name(chosen)} is configured for the {protection}-week purchase plan.",
     )
 
-    _line(pdf, LEFT, 518, "Policy replay comparison", 12, bold=True)
-    columns = (
-        ("Unbuffered mean", 236, baseline),
-        ("Cheapest tested", 325, cheapest),
-        ("Configured", 422, chosen),
-        ("Forecast Q90", WIDTH, forecast90),
-    )
+    _line(pdf, LEFT, 518, "Matched policy replay", 12, bold=True)
+    compared = [forecast85, buffered85]
+    for row in (cheapest, chosen, forecast90, baseline):
+        if row not in compared and len(compared) < 4:
+            compared.append(row)
+    columns = [
+        (_policy_name(row), offset, row)
+        for row, offset in zip(compared, (236, 325, 422, WIDTH))
+    ]
     for label, offset, _ in columns:
         _line(pdf, LEFT + offset, 496, label, 9, bold=True, right=True)
     comparisons = (
         ("SKU-weeks with a stockout", "stockout_rate", _pct),
-        ("Unmet sales units", "lost_units", _whole),
+        ("Simulated unmet sales units", "lost_units", _whole),
         ("Holding cost", "holding_cost", _money),
         ("Shortage cost", "shortage_cost", _money),
         ("Total modeled cost", "total_cost", _money),
@@ -238,30 +252,30 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         _line(pdf, LEFT, y, title, 10, bold=key == "total_cost")
         for _, offset, row in columns:
             _line(pdf, LEFT + offset, y, formatter(row[key]), 10, right=True)
-    _tradeoff(pdf, policies, (chosen, cheapest, forecast90))
+    _tradeoff(pdf, policies, (forecast85, buffered85, cheapest))
     _paragraph(
         pdf, 148,
         f"Assumed rates are GBP {summary['holding_cost']:.2f} per unit-week held and GBP "
         f"{summary['shortage_cost']:.2f} per unmet unit. Modeled costs exclude procurement, ordering, "
-        "and end-of-window liquidation. The line connects undominated settings. Rings identify the policies in the cards.",
+        "and end-of-window liquidation. Policies share observed sales and opening stock. Rings mark the policies above.",
         size=10,
     )
-    matched = {
-        row["policy"]: row for row in policies if row["quantile"] == chosen["quantile"]
-    }
-    if "forecast" in matched and "buffered_baseline" in matched:
-        delta = matched["forecast"]["total_cost"] - matched["buffered_baseline"]["total_cost"]
+    sensitivity = payload.get("cost_sensitivity") or summary.get("cost_sensitivity", [])
+    low = next((row for row in sensitivity if row["scenario"] == "low_shortage_cost"), None)
+    if low:
+        low_policy = _policy_name({"policy": low["lowest_cost_policy"], "quantile": low["lowest_cost_quantile"]})
         _paragraph(
             pdf, 93,
-            f"At Q{quantile:g}, forecast cost minus buffered mean cost is {_delta(delta, decimals=0)} GBP. "
-            "Both policies use the same calibration rules and protection window.",
+            f"Shortage cost of GBP {low['shortage_cost_per_unit']:.2f} per unit favors {low_policy} "
+            f"({_money(low['lowest_total_cost'])}). GBP {summary['shortage_cost']:.2f} favors "
+            f"{_policy_name(cheapest)} ({_money(cheapest['total_cost'])}).",
             size=9.5,
         )
     pdf.showPage()
 
     focus = MODEL_NAMES.get(planning_model, planning_model)
     _header(pdf, 2, "Forecast reliability", f"{focus}  |  Configured planning model", source)
-    _line(pdf, LEFT, 650, "Weekly sales, by demand segment", 12, bold=True)
+    _line(pdf, LEFT, 650, "Weekly observed sales, by segment", 12, bold=True)
     labels = (
         ("SKU-weeks", 172), ("WAPE", 222), ("MASE", 271), ("Coverage", 327),
         ("Upper misses", 390), ("Valid bounds", 457), ("Width (units)", 522),
@@ -318,11 +332,16 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         if audit.get("availability_screen") == "retrospective_full_calendar"
         else "Missing availability records leave historical stockouts unobserved."
     )
+    approval_note = (
+        "In live mode, ready quantities require buyer approval. Held proposals are indicative."
+        if summary.get("run_mode") == "live"
+        else "Historical scenario quantities are for analysis. Held proposals are indicative."
+    )
     items = [
         ("Data and activity review", data_note + f"and covers {audit['full_weeks']} full weeks. "
          f"{availability_note} {review:,} SKU proposals require review for at least {review_weeks} trailing zero-sales weeks."),
-        ("Order approval and receipt cutoffs", "Held proposals are indicative. Ready quantities require buyer approval. "
-         f"{receipt_rule} Check actual stock and supplier terms before ordering."),
+        ("Order approval and receipt cutoffs", f"{approval_note} {receipt_rule} "
+         "Check actual stock and supplier terms before ordering."),
         ("Forecast monitoring", "Track weekly coverage and error by segment after launch. Shifts in promotions, the catalog "
          "or supplier timing can change intervals, stockout rates and the cost trade-off."),
     ]

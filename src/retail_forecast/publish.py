@@ -16,6 +16,7 @@ ARTIFACTS = (
     "policy_frontier.csv",
     "purchase_plan.csv",
     "run_audit.json",
+    "scenario_queue.csv",
     "snapshot.json",
     "stock_exclusions.csv",
     "weekly_sales.parquet",

@@ -59,7 +59,9 @@ weeks earlier with a trailing-four-week mean for insufficient seasonal history.
 Simple exponential smoothing uses a fixed smoothing weight of 0.30. The pooled
 histogram gradient booster estimates a nonnegative Poisson mean from recent
 lags, rolling summaries, and cyclical calendar position. The candidate with
-lowest weekly calibration WAPE is used for orders and the API by default. The held-out
+lowest weekly calibration WAPE is used for orders and the API by default.
+If calibration has zero observed sales, mean absolute error determines
+the ranking. The held-out
 weeks are used for evaluation, with each observed week subsequently available
 to later origins. The trailing-four-week mean is scored on the same observations
 as a separate benchmark. Its WAPE and MAE are also evaluated in the same
@@ -154,13 +156,24 @@ cohort on its earlier training period and selects the candidate on its own
 calibration window. Both policy families use Q85 and the same simulation
 cost rates. WAPE differences pair identical SKU-weeks within each block and
 segment. The blocks were added after the main run was inspected and SKU sets
-can differ between blocks. The exploratory development grid pools costs and
-unmet units over the two earlier blocks. It holds both cost rates fixed and
+can differ between blocks. The second block is the main run's calibration
+period. The exploratory development grid pools costs and unmet units
+over the two earlier blocks. It holds both cost rates fixed and
 ranks the two policy families and six quantiles by total cost, then unmet
 units, lower quantile and policy code. Freeze the selected development
 candidate, comparator and decision rules before a genuinely unseen later
 block. The [calendar comparison](deliverables/calendar-block-validation.json)
 can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
+
+The prospective script writes and fingerprints a frozen manifest using history
+only. It records the cohort, model selection, exact subsequent dates, opening
+stock rule, candidate and comparator, quantile, supplier lead and cost rates.
+Evaluation verifies the independently retained digest, reads the later CSV
+and scores the fixed pair on the frozen dates. All modeled SKU-weeks need
+explicit verified availability. A censored block is rejected, retaining the
+original cohort. The report includes weekly WAPE, cumulative-horizon pinball
+loss using settled windows, simulated unmet sales units and modeled cost.
+Use the procedure in the [analyst runbook](deliverables/RUNBOOK.md#freeze-and-evaluate-an-unseen-retailer-block).
 
 For a dated inventory input, usable stock is recorded after receipts already
 due at the forecast Monday review. Outstanding receipts count as position
@@ -169,7 +182,10 @@ protection window. Later quantities remain visible in the plan and audit.
 Items with eight or more consecutive zero-sales weeks carry an activity and
 availability review flag. The raw order calculation and historical replay
 are retained for inspection. Approval eligibility needs dated actual stock,
-no activity hold, at least four distinct settled calibration origins and a
+a complete inbound ledger or confirmation of zero open receipts, no activity
+hold, at least four distinct settled calibration origins and a
 feasible rank `ceil((n + 1) * q)` among the `n` residuals used for the protection
-target. The floor applies to the order queue. A buyer must approve the final
-quantity.
+target. The batch and API use the same approval rule. Historical runs export
+eligible positive quantities to the scenario queue. The live approval queue
+requires the next forecast to be the current local review Monday. A buyer
+must approve the final quantity.

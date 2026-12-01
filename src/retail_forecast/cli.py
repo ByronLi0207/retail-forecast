@@ -19,7 +19,10 @@ def main(argv=None):
     run.add_argument("--holding-cost", type=float, default=0.08, help="GBP per unit held for one week.")
     run.add_argument("--shortage-cost", type=float, default=1.50, help="GBP per unit of simulated unmet sales.")
     run.add_argument("--inventory", type=Path, help="Dated stock CSV with sku,as_of,on_hand columns.")
-    run.add_argument("--inbound", type=Path, help="Future receipt CSV with sku,due_week,units columns.")
+    receipts = run.add_mutually_exclusive_group()
+    receipts.add_argument("--inbound", type=Path, help="Complete open receipt CSV with sku,due_week,units columns.")
+    receipts.add_argument("--no-open-receipts", action="store_true", help="Confirm the dated stock has zero open receipts.")
+    run.add_argument("--live", action="store_true", help="Allow approval exports for the current local review week.")
     run.add_argument("--planning-method", choices=("forecast", "buffered-mean"), default="forecast")
     run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
@@ -46,6 +49,7 @@ def main(argv=None):
         holding_cost=arguments.holding_cost,
         shortage_cost=arguments.shortage_cost,
         planning_policy="buffered_baseline" if arguments.planning_method == "buffered-mean" else "forecast",
+        run_mode="live" if arguments.live else "historical",
     )
     try:
         payload = run_pipeline(
@@ -54,6 +58,7 @@ def main(argv=None):
             availability_path=arguments.availability,
             weekly_sales_path=arguments.weekly_sales,
             inbound_path=arguments.inbound,
+            no_open_receipts=arguments.no_open_receipts,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")

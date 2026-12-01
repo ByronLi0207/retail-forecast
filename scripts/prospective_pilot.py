@@ -1,0 +1,285 @@
+"""Freeze a retailer pilot on known weeks, then evaluate a separate held-out CSV."""
+
+import argparse
+import hashlib
+from importlib.metadata import version
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pandas as pd
+
+from retail_forecast import data, forecast, inventory
+from retail_forecast.source import sha256_file
+
+
+SCHEMA_VERSION = 1
+OPENING_RULE = "Ceiling of prior four-week mean sales times lead-plus-review weeks; zero inbound."
+
+
+def _code_fingerprints():
+    components = {"pilot": __file__, "data": data.__file__, "forecast": forecast.__file__, "inventory": inventory.__file__}
+    return {name: sha256_file(Path(path)) for name, path in components.items()}
+
+
+def _dependency_versions():
+    return {name: version(name) for name in ("numpy", "pandas", "scikit-learn", "scipy", "threadpoolctl")}
+
+
+def _encode(payload):
+    return (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+
+
+def _write_new(path, content):
+    with TemporaryDirectory(prefix=".pilot-", dir=path.parent) as temporary:
+        staged = Path(temporary) / "complete.json"
+        staged.write_bytes(content)
+        os.link(staged, path)
+
+
+def _validate_availability(path, sales, skus, label, expected_hash=None):
+    name = f"{label} availability"
+    frame = data.read_csv_fields(path, ("sku", "week", "status"), name)
+    digest = frame.attrs["sha256"]
+    if expected_hash is not None and digest != expected_hash:
+        raise ValueError(f"{name} differs from the frozen file.")
+    frame["week"] = data._monday_dates(frame["week"])
+    status = frame["status"].str.strip().str.lower()
+    if not status.isin(("available", "unavailable")).all():
+        raise ValueError(f"{name} status must be available or unavailable.")
+    if frame.duplicated(["sku", "week"]).any():
+        raise ValueError(f"{name} needs a unique status for each SKU and week.")
+
+    pairs = pd.MultiIndex.from_frame(frame[["sku", "week"]])
+    all_sales = pd.MultiIndex.from_frame(sales[["sku", "week"]])
+    if not pairs.difference(all_sales).empty:
+        raise ValueError(f"{name} contains SKU-weeks outside its sales file.")
+    modeled = pd.MultiIndex.from_frame(sales.loc[sales["sku"].isin(skus), ["sku", "week"]])
+    missing = modeled.difference(pairs)
+    if len(missing):
+        raise ValueError(f"{name} has {len(missing)} frozen-cohort SKU-weeks without verified coverage.")
+    unavailable = status.eq("unavailable") & frame["sku"].isin(skus)
+    if unavailable.any():
+        count = int(unavailable.sum())
+        raise ValueError(f"{name} identifies {count} censored frozen-cohort SKU-weeks. The comparison is unavailable.")
+    return digest
+
+
+def _cohort(history, weeks, calibration_weeks, limit):
+    training = weeks[:-calibration_weeks]
+    if len(training) < 16:
+        raise ValueError("History needs at least 16 training weeks before the calibration window.")
+    initial = history.loc[history["week"].isin(training) & history["units"].gt(0)]
+    ranked, _, _ = data._pick_cohort(initial, training, limit)
+    if ranked.empty:
+        raise ValueError("No SKUs qualify from the pre-calibration training weeks.")
+    cohort = ranked[["sku", "segment"]].sort_values("sku").to_dict("records")
+    return cohort, training[-1].date().isoformat()
+
+
+def _with_segments(sales, cohort):
+    catalog = pd.DataFrame(cohort)
+    return sales.merge(catalog, on="sku", how="inner", validate="many_to_one")
+
+
+def _monday_index(sales):
+    return pd.DatetimeIndex(sales["week"].unique()).sort_values()
+
+
+def _freeze(args):
+    protection_weeks = args.lead_weeks + 1
+    if args.calibration_weeks < max(4, protection_weeks) or args.test_weeks < max(4, protection_weeks):
+        raise ValueError("Calibration and test weeks must each be at least four and cover lead time plus review.")
+    if args.skus_per_segment < 1:
+        raise ValueError("Select a positive number of SKUs per segment.")
+    if any(not math.isfinite(value) or value < 0 for value in (args.holding_cost, args.shortage_cost)):
+        raise ValueError("Holding and shortage costs must be finite and nonnegative.")
+
+    history = data.read_weekly_sales(args.history)
+    history_hash = history.attrs["sha256"]
+    weeks = _monday_index(history)
+    cohort, training_end = _cohort(history, weeks, args.calibration_weeks, args.skus_per_segment)
+    skus = [record["sku"] for record in cohort]
+    availability_hash = _validate_availability(args.history_availability, history, skus, "History")
+    panel = _with_segments(history, cohort)
+    frozen = forecast.run_forecast(
+        panel, calibration_weeks=args.calibration_weeks, test_weeks=0, lead_weeks=args.lead_weeks,
+    )
+    holdout_start = weeks[-1] + pd.Timedelta(weeks=1)
+    holdout_end = weeks[-1] + pd.Timedelta(weeks=args.test_weeks)
+    opening = panel.pivot(index="week", columns="sku", values="units").sort_index().tail(4).mean()
+    candidate = args.policy
+    comparator = "buffered_baseline" if candidate == "forecast" else "forecast"
+    manifest = {
+        "schema_version": SCHEMA_VERSION,
+        "code_sha256": _code_fingerprints(),
+        "dependency_versions": _dependency_versions(),
+        "history_sha256": history_hash,
+        "history_availability_sha256": availability_hash,
+        "training_end": training_end,
+        "history_start": weeks[0].date().isoformat(),
+        "history_end": weeks[-1].date().isoformat(),
+        "holdout_start": holdout_start.date().isoformat(),
+        "holdout_end": holdout_end.date().isoformat(),
+        "cohort": cohort,
+        "candidate_policy": candidate,
+        "comparator_policy": comparator,
+        "forecast_model": frozen.model,
+        "model_selection": frozen.diagnostics["selection"],
+        "opening_inventory_rule": OPENING_RULE,
+        "opening_on_hand_units": sum(math.ceil(protection_weeks * value) for value in opening),
+        "settings": {
+            "calibration_weeks": args.calibration_weeks,
+            "test_weeks": args.test_weeks,
+            "skus_per_segment": args.skus_per_segment,
+            "lead_weeks": args.lead_weeks,
+            "review_weeks": 1,
+            "service_quantile": args.service_quantile,
+            "holding_cost": args.holding_cost,
+            "shortage_cost": args.shortage_cost,
+        },
+    }
+    content = _encode(manifest)
+    _write_new(args.manifest, content)
+    print(hashlib.sha256(content).hexdigest())
+
+
+def _read_manifest(path, expected_hash):
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != expected_hash.lower():
+        raise ValueError("Manifest fingerprint does not match the independently retained freeze value.")
+    manifest = json.loads(content)
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("Unsupported pilot manifest schema.")
+    if manifest["code_sha256"] != _code_fingerprints() or manifest["dependency_versions"] != _dependency_versions():
+        raise ValueError("Code or dependency versions differ from the frozen pilot.")
+    return manifest
+
+
+def _protection_score(result, model, quantile):
+    settled = result.backtest.loc[result.backtest["model"].eq(model)].dropna(subset=["protection_actual"])
+    residual = settled["protection_actual"] - settled[forecast._policy_column(quantile)]
+    loss = residual.clip(lower=0) * quantile + (-residual.clip(upper=0)) * (1 - quantile)
+    return len(settled), float(loss.mean())
+
+
+def _policy_reports(result, replay, manifest):
+    quantile = manifest["settings"]["service_quantile"]
+    scores = result.metrics.loc[result.metrics["segment"].eq("all")].set_index("model")
+    policies = replay.policies.loc[replay.policies["quantile"].eq(quantile)].set_index("policy")
+    rows = []
+    for role in ("candidate", "comparator"):
+        policy = manifest[f"{role}_policy"]
+        model = result.model if policy == "forecast" else forecast.TRAILING_MEAN_MODEL
+        row = policies.loc[policy]
+        wape = float(scores.loc[model, "wape"])
+        count, pinball = _protection_score(result, model, quantile)
+        units = int(row["units"])
+        lost = int(row["lost_units"])
+        rows.append({
+            "role": role,
+            "policy": policy,
+            "model": model,
+            "quantile": quantile,
+            "weekly_wape": wape if math.isfinite(wape) else None,
+            "weekly_sku_weeks": int(scores.loc[model, "n"]),
+            "protection_pinball_loss": pinball,
+            "settled_protection_sku_weeks": count,
+            "observed_units": units,
+            "unmet_units": lost,
+            "unmet_unit_rate": lost / units if units else None,
+            "modeled_holding_cost": float(row["holding_cost"]),
+            "modeled_shortage_cost": float(row["shortage_cost"]),
+            "modeled_total_cost": float(row["total_cost"]),
+        })
+    return rows
+
+
+def _evaluate(args):
+    manifest = _read_manifest(args.manifest, args.fingerprint)
+    history = data.read_weekly_sales(args.history)
+    if history.attrs["sha256"] != manifest["history_sha256"]:
+        raise ValueError("History differs from the frozen file.")
+    cohort = manifest["cohort"]
+    skus = [record["sku"] for record in cohort]
+    _validate_availability(
+        args.history_availability, history, skus, "History", manifest["history_availability_sha256"],
+    )
+
+    holdout = data.read_weekly_sales(args.holdout)
+    expected_dates = pd.date_range(manifest["holdout_start"], manifest["holdout_end"], freq="W-MON")
+    if not _monday_index(holdout).equals(expected_dates) or not set(skus).issubset(holdout["sku"]):
+        raise ValueError("Holdout sales must include all frozen SKUs over exactly the frozen holdout weeks.")
+    availability_hash = _validate_availability(args.holdout_availability, holdout, skus, "Holdout")
+    panel = pd.concat([_with_segments(history, cohort), _with_segments(holdout, cohort)], ignore_index=True)
+    settings = manifest["settings"]
+    result = forecast.run_forecast(
+        panel, calibration_weeks=settings["calibration_weeks"], test_weeks=settings["test_weeks"],
+        lead_weeks=settings["lead_weeks"],
+    )
+    if result.diagnostics["selection"] != manifest["model_selection"]:
+        raise ValueError("Model selection did not reproduce the frozen history-only result.")
+    replay = inventory.run_inventory(
+        panel, result, lead_weeks=settings["lead_weeks"], service_quantile=settings["service_quantile"],
+        holding_cost=settings["holding_cost"], shortage_cost=settings["shortage_cost"],
+        planning_policy=manifest["candidate_policy"],
+    )
+    if replay.settings["opening_on_hand_units"] != manifest["opening_on_hand_units"]:
+        raise ValueError("Replay opening inventory did not reproduce the frozen value.")
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "status": "frozen_holdout_replay",
+        "manifest_sha256": args.fingerprint.lower(),
+        "holdout_sha256": holdout.attrs["sha256"],
+        "holdout_availability_sha256": availability_hash,
+        "holdout_start": manifest["holdout_start"],
+        "holdout_end": manifest["holdout_end"],
+        "cohort_size": len(cohort),
+        "availability": {"fully_available_sku_weeks": len(cohort) * len(expected_dates)},
+        "opening_on_hand_units": manifest["opening_on_hand_units"],
+        "currency": replay.settings["currency"],
+        "settings": settings,
+        "policies": _policy_reports(result, replay, manifest),
+    }
+    content = _encode(report)
+    if args.output is None:
+        print(content.decode("utf-8"), end="")
+    else:
+        _write_new(args.output, content)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    freeze = commands.add_parser("freeze", help="Write a new manifest using known history only.")
+    evaluate = commands.add_parser("evaluate", help="Score verified later weeks against the frozen plan.")
+    for command in (freeze, evaluate):
+        command.add_argument("--history", type=Path, required=True)
+        command.add_argument("--history-availability", type=Path, required=True)
+        command.add_argument("--manifest", type=Path, required=True)
+    freeze.add_argument("--calibration-weeks", type=int, default=16)
+    freeze.add_argument("--test-weeks", type=int, default=16)
+    freeze.add_argument("--skus-per-segment", type=int, default=80)
+    freeze.add_argument("--lead-weeks", type=int, choices=range(1, 5), default=1)
+    freeze.add_argument("--policy", choices=inventory.PLANNING_POLICIES, default="forecast")
+    freeze.add_argument("--service-quantile", type=float, choices=inventory.SERVICE_QUANTILES, default=0.85)
+    freeze.add_argument("--holding-cost", type=float, default=0.08)
+    freeze.add_argument("--shortage-cost", type=float, default=1.50)
+    evaluate.add_argument("--fingerprint", required=True, help="SHA-256 retained independently from freeze.")
+    evaluate.add_argument("--holdout", type=Path, required=True)
+    evaluate.add_argument("--holdout-availability", type=Path, required=True)
+    evaluate.add_argument("--output", type=Path, help="Write the report to a new file instead of standard output.")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "freeze":
+            _freeze(args)
+        else:
+            _evaluate(args)
+    except (ValueError, KeyError, OSError) as exc:
+        parser.exit(1, f"Pilot {args.command} failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

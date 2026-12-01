@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
+from .approval import assess_order, current_review_week, held_order
 from .data import MAX_INBOUND_UNITS, MAX_ON_HAND_UNITS
 from .inventory import order_quantity
 
@@ -28,6 +29,7 @@ class SnapshotMetadata(BaseModel):
     service_quantile: float
     planning_policy: str = "forecast"
     protection_end_exclusive: Optional[str] = None
+    run_mode: Optional[Literal["historical", "live"]] = None
 
     @model_validator(mode="after")
     def validate_protection_end(self):
@@ -55,8 +57,12 @@ class Plan(Product):
     target_stock: int
     on_hand: int
     on_order: int
-    order_quantity: int
+    order_quantity: int = Field(ge=0)
     inventory_source: str
+    saved_inventory_source: str
+    saved_inventory_as_of: Optional[str] = None
+    receipt_source: str = "unverified"
+    saved_receipt_source: str
     planning_policy: str = "forecast"
     inventory_as_of: Optional[str] = None
     inbound_after_protection: Optional[int] = 0
@@ -66,22 +72,39 @@ class Plan(Product):
     review_reason: Optional[str] = None
     protection_calibration_n: Optional[int] = None
     protection_calibration_weeks: Optional[int] = None
-    order_status: Literal["hold", "ready_for_approval"] = "hold"
+    run_mode: Literal["historical", "live"]
+    order_status: Literal["hold", "no_order", "scenario_ready", "ready_for_approval"]
     order_ready_quantity: Optional[int] = None
-    hold_reasons: list[str] = Field(default_factory=lambda: ["unverified_snapshot"])
+    scenario_quantity: Optional[int] = None
+    hold_reasons: list[str]
 
-    @model_validator(mode="after")
-    def validate_approval_state(self):
-        if self.order_status == "hold":
-            if self.order_ready_quantity is not None or not self.hold_reasons:
-                raise ValueError("A held plan requires hold reasons and no order-ready quantity.")
-        elif (
-            self.order_ready_quantity != self.order_quantity or self.hold_reasons
-            or self.inventory_source != "provided" or self.inventory_as_of != self.forecast_week
-            or self.review_required is not False
-        ):
-            raise ValueError("An order-ready plan requires verified dated stock and no unresolved holds.")
-        return self
+
+def _validate_stored_plan(item, fields, *, legacy: bool) -> Plan:
+    record = {
+        **item,
+        **fields,
+        "saved_inventory_source": item["inventory_source"],
+        "saved_inventory_as_of": item.get("inventory_as_of"),
+        "saved_receipt_source": item.get("receipt_source", "unverified"),
+    }
+    if legacy:
+        record.update(held_order("unverified_snapshot"))
+    plan = Plan.model_validate(record)
+    if not legacy:
+        if plan.order_quantity != order_quantity(plan.target_stock, plan.on_hand, plan.on_order):
+            raise ValueError("Snapshot indicative quantity disagrees with its inventory position.")
+        if plan.receipt_source == "confirmed_zero" and (plan.on_order or plan.inbound_after_protection):
+            raise ValueError("Snapshot confirms zero receipts but contains inbound stock.")
+        expected = assess_order(
+            run_mode=plan.run_mode, review_week=plan.forecast_week, quantity=plan.order_quantity,
+            inventory_source=plan.inventory_source, inventory_as_of=plan.inventory_as_of,
+            receipt_source=plan.receipt_source, activity_review=plan.review_required,
+            calibration_n=plan.protection_calibration_n or 0, calibration_weeks=plan.protection_calibration_weeks or 0,
+            quantile=plan.service_quantile,
+        )
+        if any(getattr(plan, field) != value for field, value in expected.items()):
+            raise ValueError("Snapshot approval fields disagree with the recorded evidence.")
+    return plan
 
 
 def create_app(snapshot_path: Path) -> FastAPI:
@@ -106,8 +129,9 @@ def create_app(snapshot_path: Path) -> FastAPI:
             raise ValueError("Unrecognized snapshot schema.")
         summary = SnapshotMetadata.model_validate(payload["summary"])
         fields = summary.model_dump()
+        fields["run_mode"] = summary.run_mode or "historical"
         fields["protection_weeks"] = summary.lead_weeks + summary.review_weeks
-        products = [Plan.model_validate({**item, **fields}) for item in payload["skus"]]
+        products = [_validate_stored_plan(item, fields, legacy=summary.run_mode is None) for item in payload["skus"]]
         index = {product.sku: product for product in products}
         if len(index) != len(payload["skus"]):
             raise ValueError("Duplicate SKUs in snapshot.")
@@ -143,17 +167,18 @@ def create_app(snapshot_path: Path) -> FastAPI:
         if (on_hand is None) != (on_order is None):
             raise HTTPException(422, "Supply both on_hand and on_order together.")
         result = product.model_dump()
+        if product.run_mode == "live" and product.forecast_week != current_review_week().isoformat():
+            result.update(held_order(*product.hold_reasons, "stale_snapshot"))
         if on_hand is not None and on_order is not None:
             result.update(
                 on_hand=on_hand,
                 on_order=on_order,
                 order_quantity=order_quantity(product.target_stock, on_hand, on_order),
-                inventory_source="provided",
+                inventory_source="scenario",
+                receipt_source="scenario",
                 inventory_as_of=product.forecast_week,
                 inbound_after_protection=None,
-                order_status="hold",
-                order_ready_quantity=None,
-                hold_reasons=[*product.hold_reasons, "what_if"],
+                **held_order(*result["hold_reasons"], "what_if"),
             )
         return result
 
