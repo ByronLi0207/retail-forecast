@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retail Forecast Portfolio Cover</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+      background: #102d2b;
+      color: #f2f8f4;
+    }
+
+    main {
+      width: 1600px;
+      height: 1200px;
+      padding: 106px 72px 68px;
+      background: radial-gradient(ellipse at 82% 0%, #204844, transparent 57%), #102d2b;
+    }
+
+    header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 437px;
+      gap: 64px;
+      align-items: center;
+      margin-bottom: 65px;
+    }
+
+    h1 {
+      margin: 0 0 17px;
+      font-size: 104px;
+      font-weight: 750;
+      line-height: 1;
+      letter-spacing: -0.035em;
+    }
+
+    .summary {
+      margin: 0;
+      color: #c5ded4;
+      font-size: 36px;
+      line-height: 1.24;
+      letter-spacing: -0.02em;
+    }
+
+    .result {
+      margin: 0;
+      padding: 3px 0 3px 34px;
+      border-left: 2px solid #65988a;
+      color: #d7ede3;
+      font-size: 25px;
+      line-height: 1.28;
+    }
+
+    .result strong {
+      display: block;
+      margin-bottom: 7px;
+      color: #a4e5c6;
+      font-size: 87px;
+      font-weight: 750;
+      line-height: 0.95;
+      letter-spacing: -0.06em;
+    }
+
+    figure { margin: 0; }
+
+    .viewport {
+      position: relative;
+      height: 619px;
+      overflow: hidden;
+      border: 1px solid #9bbab0;
+      border-radius: 24px;
+      background: #f1f4f2;
+      box-shadow: 0 22px 55px #071c1a80;
+    }
+
+    .viewport img {
+      position: absolute;
+      top: -532px;
+      left: -104px;
+      width: 1656px;
+      height: auto;
+    }
+
+    figcaption {
+      display: flex;
+      justify-content: space-between;
+      gap: 32px;
+      margin-top: 33px;
+      padding-top: 25px;
+      border-top: 1px solid #578479;
+      color: #c5ded4;
+      font-size: 24px;
+      line-height: 1.35;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Retail Forecast</h1>
+        <p class="summary">Weekly demand and purchase planning</p>
+      </div>
+      <p class="result">
+        <strong>90.0%</strong>
+        Prediction interval coverage<br>
+        across 3,840 held-out forecasts
+      </p>
+    </header>
+
+    <figure>
+      <div class="viewport">
+        <img src="../dashboard.png" alt="Buyer dashboard showing weekly sales, a forecast with its prediction interval, and an indicative order of 1,471 units held for review.">
+      </div>
+      <figcaption>
+        <span>Public benchmark dashboard</span>
+        <span>SKU 21212 &middot; Historical replay</span>
+      </figcaption>
+    </figure>
+  </main>
+</body>
+</html>

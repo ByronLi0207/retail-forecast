@@ -1,5 +1,27 @@
 # Retail Forecast
 
+Retail buying teams can use weekly SKU forecasts and inventory scenarios to decide what to reorder and when to hold an order for review.
+
+<img src="docs/portfolio/cover.png" width="440" alt="Retail Forecast portfolio cover showing SKU 21212's weekly sales, forecast interval, and order held for review">
+
+On the public benchmark, the nominal 90% prediction intervals contained **90.0% of 3,840 held-out weekly sales observations**. [Forecast metrics CSV, `exponential_smoothing` / `all`](deliverables/forecast-metrics.csv#L6)
+
+## Quick start
+
+From the repository root with uv and Python 3.11 or 3.12, run the included synthetic pilot and inspect its historical order queue.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --output build-pilot \
+  --planning-method buffered-mean --service-quantile 0.90
+cat build-pilot/scenario_queue.csv
+```
+
+Open `build-pilot/index.html` in a browser to explore the generated dashboard.
+
+## Dashboard demo
+
 Weekly SKU forecasts with measured uncertainty, purchase-order suggestions, and a replay of the cost and availability trade-off.
 
 [Download the offline dashboard HTML](docs/index.html?raw=1) · [Executive summary](deliverables/executive-summary.pdf) · [Analyst runbook](deliverables/RUNBOOK.md) · [Acceptance checklist](deliverables/ACCEPTANCE.md)
