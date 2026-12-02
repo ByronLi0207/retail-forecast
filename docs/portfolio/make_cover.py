@@ -21,10 +21,6 @@ SEGMENTS = (
 
 
 def main():
-    # Use bundled faces so the title keeps its bold weight across platforms.
-    style.SANS = "DejaVu Sans"
-    style.SERIF = "DejaVu Serif"
-
     with (ROOT / SOURCE).open(encoding="utf-8", newline="") as file:
         results = {
             row["segment"]: row

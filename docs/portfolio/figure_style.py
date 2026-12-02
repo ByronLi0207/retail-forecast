@@ -19,6 +19,7 @@ Usage
 
 Python 3.9 compatible. Requires matplotlib only.
 """
+import os
 import textwrap
 
 import matplotlib
@@ -39,8 +40,22 @@ COLORS = {
     "neutral": "#b3b3b3",   # context series
 }
 
-_SANS = ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"]
-_SERIF = ["Georgia", "Times New Roman", "DejaVu Serif"]
+# Fonts are registered from explicit files so that bold and italic faces resolve
+# the same way on every matplotlib version. Arial and Georgia ship with macOS and
+# Windows; on other systems the metric-compatible Liberation faces or DejaVu are used.
+_FONT_DIRS = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:/Windows/Fonts",
+              "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/msttcorefonts"]
+_FONT_FILES = ["Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Georgia.ttf", "Georgia Italic.ttf",
+               "arial.ttf", "arialbd.ttf", "georgia.ttf", "georgiai.ttf",
+               "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSerif-Italic.ttf"]
+for _d in _FONT_DIRS:
+    for _f in _FONT_FILES:
+        _p = os.path.join(_d, _f)
+        if os.path.exists(_p):
+            try:
+                font_manager.fontManager.addfont(_p)
+            except Exception:
+                pass
 
 
 def _first_available(names):
@@ -51,8 +66,8 @@ def _first_available(names):
     return names[-1]
 
 
-SANS = _first_available(_SANS)
-SERIF = _first_available(_SERIF)
+SANS = _first_available(["Arial", "Liberation Sans", "DejaVu Sans"])
+SERIF = _first_available(["Georgia", "Liberation Serif", "DejaVu Serif"])
 
 
 def new_figure(title, subtitle, width_px=1600, height_px=1200, dpi=200, title_chars=46, subtitle_chars=78):
