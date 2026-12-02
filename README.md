@@ -1,14 +1,18 @@
-# Retail Forecast
+# Retail Forecast: Weekly SKU forecasts and replenishment planning
 
-Retail buying teams can use weekly SKU forecasts and inventory scenarios to decide what to reorder and when to hold an order for review.
+<img src="docs/portfolio/cover.png" width="480" alt="Exponential-smoothing interval coverage was 90.0% overall, 89.7% for high-volume items, 91.0% for long-tail items, and 89.4% for intermittent items against a nominal target of 90%.">
 
-<img src="docs/portfolio/cover.png" width="440" alt="Retail Forecast portfolio cover showing SKU 21212's weekly sales, forecast interval, and order held for review">
+<sub>Prediction interval coverage by demand segment in the public benchmark backtest.</sub>
 
-On the public benchmark, the nominal 90% prediction intervals contained **90.0% of 3,840 held-out weekly sales observations**. [Forecast metrics CSV, `exponential_smoothing` / `all`](deliverables/forecast-metrics.csv#L6)
+Retail Forecast helps buying teams decide what to reorder and which orders to hold for review. It combines weekly SKU forecasts with current stock and dated inbound receipts, and it compares replenishment policies in a historical replay. On the public benchmark, the nominal 90% prediction intervals contained **90.0% of 3,840 held-out weekly sales observations**. [Forecast metrics](deliverables/forecast-metrics.csv#L6-L9)
+
+## Installation
+
+From the repository root with uv and Python 3.11 or 3.12, run `uv sync --locked`.
 
 ## Quick start
 
-From the repository root with uv and Python 3.11 or 3.12, run the included synthetic pilot and inspect its historical order queue.
+Run the bundled synthetic pilot, then open `build-pilot/index.html` in a browser to explore its dashboard.
 
 ```sh
 uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
@@ -18,7 +22,9 @@ uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
 cat build-pilot/scenario_queue.csv
 ```
 
-Open `build-pilot/index.html` in a browser to explore the generated dashboard.
+[Method](METHODOLOGY.md) · [Validation](#results-from-the-public-data-run) · [Limitations](#limitations) · [Citation](#citation)
+
+To redraw the chart from the committed metrics, run `uv run docs/portfolio/make_cover.py`.
 
 ## Dashboard demo
 
