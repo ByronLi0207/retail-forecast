@@ -151,3 +151,13 @@ def test_audit_decodes_escaped_dashboard_data_before_scanning(capsys):
     _, totals = audit([("history blob placeholder", "", html.encode("ascii"))], [private_term])
     assert totals["CJK characters"] == 1 and totals["private terms"] == 1
     assert private_term not in capsys.readouterr().err
+
+
+def test_system_font_directory_is_not_a_workstation_path():
+    audit = runpy.run_path(str(SCRIPTS / "release_audit.py"))["audit"]
+    font_dirs = ["C:" + "/Windows/Fonts", "C:" + "\\Windows\\Fonts\\arial.ttf"]
+    workstation = "C:" + "\\Users\\analyst\\Desktop"
+    _, totals = audit([("font list", "", "\n".join(font_dirs).encode("utf-8"))], [])
+    assert totals["local paths"] == 0
+    _, totals = audit([("mixed list", "", "\n".join([*font_dirs, workstation]).encode("utf-8"))], [])
+    assert totals["local paths"] == 1

@@ -21,6 +21,8 @@ RAW_LOCAL_PATH = re.compile(
     UNIX_PATH + r"|(?<![A-Z0-9])[A-Z]:[\\/][A-Z0-9_. -]{2,}[\\/](?=[A-Z0-9_. -]{2})",
     re.IGNORECASE,
 )
+# The shared system font directory is public and is listed by the portfolio cover script.
+SYSTEM_FONT_DIR = re.compile(r"(?<![A-Z0-9])[A-Z]:[\\/]+Windows[\\/]+Fonts\b", re.IGNORECASE)
 CREDENTIAL = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|"
     r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|"
@@ -151,7 +153,8 @@ def audit(records, private_terms):
                 any(term in unicodedata.name(character, "") for term in CJK_TERMS)
                 for character in text if not character.isascii()
             ),
-            "local paths": len(LOCAL_PATH.findall(text)) + len(RAW_LOCAL_PATH.findall(raw)),
+            "local paths": len(LOCAL_PATH.findall(SYSTEM_FONT_DIR.sub("", text)))
+            + len(RAW_LOCAL_PATH.findall(SYSTEM_FONT_DIR.sub("", raw))),
             "email addresses": sum(match.group(0).casefold() not in PUBLIC_EMAILS for match in EMAIL.finditer(text)),
             "private terms": sum(folded.count(term) for term in private_terms),
             "credential patterns": len(CREDENTIAL.findall(searchable)),
