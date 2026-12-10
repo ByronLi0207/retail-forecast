@@ -42,12 +42,12 @@ Start `run` with `uv run --locked retail-forecast`. For flag rows, add flags tha
 | --- | --- | --- |
 | Plan from weekly sales only | `run --weekly-sales examples/weekly_sales.csv --output build-sales-only` | [Pilot on retailer weekly sales](docs/runbook.md#pilot-on-retailer-weekly-sales) |
 | Forecast drink sales from public transactions | `run --weekly-sales examples/coffee-weekly.csv --output build-coffee --details` | [Coffee vending case](docs/case-coffee.md) |
-| Confirm there are no open receipts | Replace `--inbound examples/inbound.csv` with `--no-open-receipts`. Keep `--receipts-complete-as-of 2024-12-30`. | [Supply inventory and availability inputs](docs/runbook.md#supply-inventory-and-availability-inputs) |
-| Use supplier packs and minimums | `--ordering-constraints examples/ordering_constraints.csv --output plan` | [Round orders to supplier packs and minimums](docs/runbook.md#round-orders-to-supplier-packs-and-minimums) |
+| Confirm there are no open receipts | Replace `--inbound examples/inbound.csv` with `--no-open-receipts` and set `--output build-no-receipts`. Keep `--receipts-complete-as-of 2024-12-30`. | [Supply inventory and availability inputs](docs/runbook.md#supply-inventory-and-availability-inputs) |
+| Use supplier packs and minimums | `--ordering-constraints examples/ordering_constraints.csv --output build-packs` | [Round orders to supplier packs and minimums](docs/runbook.md#round-orders-to-supplier-packs-and-minimums) |
 | Find shortages before receipts arrive | `--inventory examples/approval_inventory.csv --output build-approval` | [See shortage risk in the approval queue](docs/runbook.md#see-shortage-risk-in-the-approval-queue) |
-| Try a two-week lead time | `--lead-weeks 2` | [Test lead time and cost assumptions](docs/runbook.md#test-lead-time-and-cost-assumptions) |
-| Plan one batch with different SKU lead times | `--sku-lead-times examples/sku_lead_times.csv --output build-mixed-demo` | [Use a different lead time for each SKU](docs/runbook.md#use-a-different-lead-time-for-each-sku) |
-| Exclude SKUs with known stockouts | `--availability inputs/availability.csv` | [Prepare the availability CSV](docs/runbook.md#screen-verified-stockouts) |
+| Try a two-week lead time | `--lead-weeks 2 --output build-two-week` | [Test lead time and cost assumptions](docs/runbook.md#test-lead-time-and-cost-assumptions) |
+| Plan one batch with different SKU lead times | `--inventory examples/approval_inventory.csv --sku-lead-times examples/sku_lead_times.csv --output build-mixed-demo` | [Use a different lead time for each SKU](docs/runbook.md#use-a-different-lead-time-for-each-sku) |
+| Exclude SKUs with known stockouts | `run --weekly-sales examples/weekly_sales.csv --availability inputs/availability.csv --output build-screened` | [Create the availability CSV first](docs/runbook.md#screen-verified-stockouts) |
 | Build and export this week's approval queue | [Complete live commands](docs/runbook.md#build-and-export-the-live-plan) | [Review dates and availability requirements](docs/runbook.md#run-the-current-weeks-approval-queue) |
 
 See how to [serve and check the local API](docs/runbook.md#serve-the-buying-snapshot). See also the [public dashboard and benchmark results](docs/details.md) and the [forecast and replay methodology](METHODOLOGY.md).

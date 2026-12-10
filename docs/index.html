@@ -1056,10 +1056,14 @@ $("missing-data").hidden = Boolean(skus.length);
 if (skus.length) {
   $("planning").hidden = false;
   const model = name(summary.planning_model || summary.model, modelNames);
-  const flagged = Number.isFinite(summary.review_skus) ? ` ${format(summary.review_skus, integer)} SKUs flagged for review.` : "";
+  const {review_skus: reviews, review_zero_weeks: weeks, held_skus: holds} = summary;
+  const noSales = Number.isFinite(weeks) ? `${format(weeks, integer)}+ consecutive weeks without sales` : "no recorded sales";
+  const flagged = Number.isFinite(reviews)
+    ? ` ${format(reviews, integer)} ${reviews === 1 ? "SKU" : "SKUs"} flagged for ${noSales}.` : "";
+  const held = Number.isFinite(holds) ? ` ${format(holds, integer)} ${holds === 1 ? "SKU" : "SKUs"} on hold.` : "";
   const expiry = runMode === "live" && validApprovalWindow
     ? ` Approval window ends ${utcDateTime.format(approvalExpiry)} UTC.` : "";
-  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}${expiry}`);
+  write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}${held}${expiry}`);
   $("approval-export-note").hidden = runMode !== "live";
   $("approval-run-id").hidden = !validLiveRunId || runMode !== "live";
   if (validLiveRunId && runMode === "live") write("approval-run-value", summary.run_id);

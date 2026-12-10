@@ -134,6 +134,11 @@ async function checkDashboard(browser, file) {
     });
     await page.goto(pathToFileURL(path.resolve(file)).href);
     const snapshot = JSON.parse(await page.locator("#run-data").evaluate(element => element.content.textContent));
+    const notice = await page.locator("#planning-notice").textContent();
+    const { review_skus: reviews, review_zero_weeks: weeks, held_skus: holds } = snapshot.summary;
+    assert.ok(notice.includes(`${displayQuantity(reviews)} ${reviews === 1 ? "SKU" : "SKUs"} flagged`));
+    assert.ok(notice.includes(`${weeks}+ consecutive weeks without sales`));
+    assert.ok(notice.includes(`${displayQuantity(holds)} ${holds === 1 ? "SKU" : "SKUs"} on hold`));
     const search = page.getByRole("searchbox", { name: "Search catalog" });
     const picker = page.getByRole("combobox", { name: "Select product" });
     const products = picker.locator("option");

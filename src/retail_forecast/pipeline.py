@@ -403,7 +403,6 @@ def run_pipeline(
     activity_dispositions_path: Optional[Path] = None,
     ordering_constraints_path: Optional[Path] = None,
     sku_lead_times_path: Optional[Path] = None,
-    lead_time_plan_format: str = "csv",
     include_pdf: bool = False,
 ) -> dict:
     """Create all artifacts before publishing finished files into the output directory."""
@@ -413,8 +412,6 @@ def run_pipeline(
     mixed_leads = sku_lead_times_path is not None
     if mixed_leads and (weekly_sales_path is None or inventory_path is None):
         raise ValueError("--sku-lead-times requires --weekly-sales and dated stock with --inventory.")
-    if lead_time_plan_format not in {"csv", "markdown"} or (not mixed_leads and lead_time_plan_format != "csv"):
-        raise ValueError("Choose CSV or Markdown for a plan built with --sku-lead-times.")
     if settings.run_mode != "live" and live_availability_path is not None:
         raise ValueError("Use --live with --live-availability.")
     if settings.run_mode != "live" and activity_dispositions_path is not None:
@@ -594,7 +591,7 @@ def run_pipeline(
             _write_json(stage / "snapshot.json", payload)
             write_dashboard(stage / "index.html", payload)
             if mixed_leads:
-                write_lead_time_plan(stage, plan, lead_times, payload["summary"], lead_time_plan_format)
+                write_lead_time_plan(stage, plan, lead_times, payload["summary"])
             if include_pdf:
                 from .report import write_report
 

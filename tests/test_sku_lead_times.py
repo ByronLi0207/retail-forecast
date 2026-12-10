@@ -64,7 +64,11 @@ def test_mixed_leads_flow_through_one_live_batch(mixed_inputs, monkeypatch, tmp_
     assert "lead_time_plan.csv" in message
 
     with (output / "lead_time_plan.csv").open(encoding="utf-8-sig", newline="") as stream:
-        rows = {row["SKU"]: row for row in csv.DictReader(stream)}
+        reader = csv.DictReader(stream)
+        assert set(reader.fieldnames).isdisjoint({
+            "Review interval (weeks)", "Planning method", "Service quantile", "Hold reason",
+        })
+        rows = {row["SKU"]: row for row in reader}
     a, b = rows["w01-000120"], rows["W02-000120"]
     assert (a["Store"], b["Store"], b["Item number"]) == ("W01", "W02", "000120")
     # Constant demand of 20 per week gives zero calibration errors and targets 40 and 60.
@@ -77,14 +81,14 @@ def test_mixed_leads_flow_through_one_live_batch(mixed_inputs, monkeypatch, tmp_
         assert row["Open receipts counted (units)"] == stock_due
         assert row["Suggested order (units)"] == order
         assert row["Protection ends before"] == cutoff
-        assert row["Short before new order arrives (units)"] == before_new
+        assert row["Cumulative shortage before new order arrives (units)"] == before_new
         assert row["First shortage week"] == "2026-12-14"
-        assert row["First shortage (units)"] == "15"
+        assert row["Short in first shortage week (units)"] == "15"
         assert row["Next open receipt"] == "2026-12-21"
     assert (a["Lead time (weeks)"], b["Lead time (weeks)"]) == ("1", "2")
     assert (a["Protection (weeks)"], b["Protection (weeks)"]) == ("2", "3")
     assert a["Batch ID"] == b["Batch ID"] and len(a["Batch ID"]) == 32
-    assert b["Planning method"] == "Buffered mean" and b["Service quantile"] == "90%"
+    assert a["Approval expires (UTC)"] == b["Approval expires (UTC)"]
 
     snapshot = output / "snapshot.json"
     with TestClient(create_app(snapshot)) as client:
@@ -100,6 +104,10 @@ def test_mixed_leads_flow_through_one_live_batch(mixed_inputs, monkeypatch, tmp_
     audit = json.loads((output / "run_audit.json").read_text())
     assert len(audit["pilot_input_sha256"]["sku_lead_times"]) == 64
     assert audit["replenishment"]["lead_weeks"] is None
+    assert audit["replenishment"]["review_weeks"] == 1
+    assert audit["replenishment"]["planning_policy"] == "buffered_baseline"
+    assert audit["replenishment"]["service_quantile"] == 0.90
+    assert audit["order_review"]["approval_expires_at"] == b["Approval expires (UTC)"]
     assert audit["stock_inputs"]["protection_end_exclusive_by_sku"]["W02-000120"] == "2026-12-28"
 
 
@@ -110,18 +118,21 @@ def test_pre_order_shortage_adds_losses_across_weeks_and_counts_open_receipts(mi
     with (output / "lead_time_plan.csv").open(encoding="utf-8-sig", newline="") as stream:
         row = next(row for row in csv.DictReader(stream) if row["SKU"] == "W02-000120")
     # Starting with 25, week one leaves 5. The next three weeks lose 15, 12 (after the receipt of 8), and 20.
-    assert row["Short before new order arrives (units)"] == "47"
+    assert row["Cumulative shortage before new order arrives (units)"] == "47"
     assert row["New order due"] == "2027-01-04"
 
 
-def test_mixed_leads_can_write_markdown(mixed_inputs):
-    args, output, _, _, _ = mixed_inputs
-    main(args + ["--lead-time-plan-format", "markdown"])
-    table = (output / "lead_time_plan.md").read_text(encoding="utf-8")
-    assert "| SKU | Store | Item number |" in table
-    assert "| W02-000120 | W02 | 000120 |" in table
-    assert "| Historical scenario |" in table
-    assert not (output / "lead_time_plan.csv").exists()
+def test_historical_review_csv_omits_empty_columns(mixed_inputs):
+    args, output, leads, _, _ = mixed_inputs
+    leads.write_text("sku,lead_weeks,ItemNo\nW01-000120,1,\nW02-000120,2,000120\n", encoding="utf-8-sig")
+    main(args)
+    with (output / "lead_time_plan.csv").open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert set(reader.fieldnames).isdisjoint({"Store", "Batch ID", "Approval expires (UTC)"})
+        rows = {row["SKU"]: row for row in reader}
+    assert rows["W01-000120"]["Item number"] == ""
+    assert rows["W02-000120"]["Item number"] == "000120"
+    assert rows["W02-000120"]["Status"] == "Historical scenario"
 
 
 @pytest.mark.parametrize(("records", "line", "column", "hint"), [

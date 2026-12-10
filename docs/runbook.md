@@ -48,12 +48,10 @@ Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complet
 For a scenario, give the run its own output directory so the original remains available for comparison. The CLI supports supplier leads of one to four weeks and the six protection quantiles shown in the default frontier.
 
 ```bash
-uv run --locked retail-forecast run \
-  --output build-two-week \
-  --lead-weeks 2 \
-  --service-quantile 0.90 \
-  --holding-cost 0.08 \
-  --shortage-cost 1.50
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --output build-two-week --lead-weeks 2 \
+  --planning-method buffered-mean --service-quantile 0.90
 ```
 
 Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. `--service-quantile` sets the plan's quantile. `--planning-method buffered-mean` uses calibrated trailing-four-week forecasts for the plan and its SKU endpoints. The default `forecast` method uses the candidate selected on calibration WAPE. Each run evaluates the plain four-week mean and all six quantiles for both methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
@@ -82,16 +80,16 @@ Review per-SKU lead times, shortages and quantities in build-mixed-demo/lead_tim
 Open build-mixed-demo/index.html for the dashboard.
 ```
 
-Selected fields from the review CSV
+Two historical orders from the review CSV. Lead times are in weeks and quantities are in units. This batch uses a one-week review interval, buffered mean and a 90% ordering quantile.
 
-| SKU | Item number | Lead time (weeks) | Protection (weeks) | Protection ends before | Open receipts counted (units) | Short before new order arrives (units) | Suggested order (units) |
-| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
-| PANTRY-LG | 001200 | 2 | 3 | 2025-01-20 | 95 | 164 | 278 |
-| PANTRY-SM | 001201 | 1 | 2 | 2025-01-13 | 0 | 15 | 60 |
+| Store | Item number | Lead time | First shortage | Shortage before new order arrives | Suggested order |
+| --- | --- | ---: | ---: | ---: | ---: |
+| DEMO01 | 001200 | 2 | 79 | 164 | 278 |
+| DEMO01 | 001201 | 1 | 15 | 15 | 60 |
 
-Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own exclusive cutoff. The shortfall before a new order arrives adds projected lost units through the week before the new order is due, using the weekly point forecast and scheduled receipts. The first-shortage columns show the first gap in the full protection period with the saved receipts. Blank stock or shortage cells indicate an unavailable count or projection. Held quantities are indicative.
+Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own cutoff. In the CSV, `Short in first shortage week (units)` is the first weekly gap in the full protection period. `Cumulative shortage before new order arrives (units)` adds the projected gaps through the week before the new order is due. Both use the weekly point forecast and saved receipts.
 
-Share `lead_time_plan.csv` for review or add `--lead-time-plan-format markdown` to get `lead_time_plan.md` in its place. In a live run, both formats carry the batch ID and expiry. Use the [checked approval export](#build-and-export-the-live-plan) for the final approval queue.
+Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishment` in `run_audit.json`. Blank stock or shortage cells indicate an unavailable count or projection. The review CSV omits columns with no values and includes the batch ID and expiry for live runs. Filter out `On hold` rows when reviewing orders. Use the [checked approval export](#build-and-export-the-live-plan) for the final approval queue.
 
 ## Read the output files
 
@@ -158,15 +156,16 @@ The historical example writes a 361-unit suggestion for PANTRY-LG to `scenario_q
 
 ### Screen verified stockouts
 
-The source records observed transactions. A zero-sales week has unknown availability unless it is independently verified. Enter confirmed unavailable SKU-weeks in a separate CSV with the `sku,week` columns. Use known sales SKUs and Mondays within the full sales calendar. The batch names unrecognized codes or dates outside that calendar. The whole-calendar exclusion is recorded as retrospective in the audit. Check `preparation.quarantined_skus` and compare scenarios with the same cohort.
+For the bundled sales example, create `inputs/availability.csv` with the first two commands below. The file treats `STORAGE-B` as unavailable in one sample week.
 
 ```bash
-uv run --locked retail-forecast run \
-  --output build-screened \
-  --availability inputs/availability.csv
+mkdir -p inputs
+printf '%s\n' sku,week STORAGE-B,2024-01-08 > inputs/availability.csv
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --availability inputs/availability.csv --output build-screened
 ```
 
-Keep inventory files, internal availability files, and derived custom snapshots in the buyer's approved workspace. Publish the source-only demo dashboard.
+For your own sales, record only verified stockouts. Use known SKUs and Mondays within the sales calendar. A zero-sales week alone gives no evidence of a stockout. The run excludes each listed SKU and records it under `preparation.quarantined_skus` in `run_audit.json`. Compare scenarios with the same cohort. Keep private inventory, availability and dashboard files in the buyer's approved workspace.
 
 ## Round orders to supplier packs and minimums
 
@@ -180,8 +179,8 @@ Check `ordering_constraints.unused_skus` in `run_audit.json` for rules outside t
 uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
   --inventory examples/inventory.csv --inbound examples/inbound.csv \
   --receipts-complete-as-of 2024-12-30 --ordering-constraints examples/ordering_constraints.csv \
-  --planning-method buffered-mean --service-quantile 0.90 --output plan
-cut -d, -f1,7-10 plan/purchase_plan.csv
+  --planning-method buffered-mean --service-quantile 0.90 --output build-packs
+cut -d, -f1,7-10 build-packs/purchase_plan.csv
 ```
 
 The `cut` command prints these columns.
@@ -231,7 +230,7 @@ Use `--activity-dispositions inputs/activity.csv` to record a buyer decision on 
 
 ### Build and export the live plan
 
-Prepare the [sales, stock and open receipt files](#format-the-input-files) and [live availability records](#run-the-current-weeks-approval-queue). Put them at the paths below. The first line calculates the review Monday in the example's London timezone. Use the same timezone for that calculation and `run --live`.
+Export your [latest sales, dated stock and open receipts](#format-the-input-files) and [verified availability](#run-the-current-weeks-approval-queue) as CSVs at the four `inputs/` paths below. The first command calculates the review Monday in the example's London timezone. Use the same timezone for that calculation and `run --live`.
 
 ```bash
 REVIEW_MONDAY=$(uv run --locked python -c 'from datetime import datetime, timedelta; from zoneinfo import ZoneInfo; day = datetime.now(ZoneInfo("Europe/London")).date(); print(day - timedelta(days=day.weekday()))')

@@ -21,8 +21,6 @@ def main(argv=None):
     leads = run.add_mutually_exclusive_group()
     leads.add_argument("--lead-weeks", type=int, choices=range(1, 5), default=1)
     leads.add_argument("--sku-lead-times", type=Path, help="Lead times CSV with sku,lead_weeks for each modeled SKU.")
-    run.add_argument("--lead-time-plan-format", choices=("csv", "markdown"),
-                     help="File format for the per-SKU lead time plan (default: csv).")
     run.add_argument("--service-quantile", type=float, choices=(0.50, 0.65, 0.75, 0.85, 0.90, 0.95))
     run.add_argument("--holding-cost", type=float, help="GBP per unit held for one week.")
     run.add_argument("--shortage-cost", type=float, help="GBP per unit of simulated unmet sales.")
@@ -77,10 +75,8 @@ def main(argv=None):
             run.error(f"--live requires explicit values for {', '.join(missing)}.")
     elif arguments.business_timezone is not None:
         run.error("--business-timezone requires --live.")
-    if arguments.lead_time_plan_format and arguments.sku_lead_times is None:
-        run.error("--lead-time-plan-format requires --sku-lead-times.")
     from .pipeline import RunSettings, run_pipeline
-    from .publish import LEAD_TIME_PLAN_CSV, LEAD_TIME_PLAN_MARKDOWN, REPORT_FILENAME
+    from .publish import LEAD_TIME_PLAN_CSV, REPORT_FILENAME
 
     defaults = RunSettings()
     settings = RunSettings(
@@ -108,7 +104,6 @@ def main(argv=None):
             activity_dispositions_path=arguments.activity_dispositions,
             ordering_constraints_path=arguments.ordering_constraints,
             sku_lead_times_path=arguments.sku_lead_times,
-            lead_time_plan_format=arguments.lead_time_plan_format or "csv",
             include_pdf=arguments.pdf,
         )
     except (ValueError, OSError, URLError) as exc:
@@ -153,8 +148,7 @@ def main(argv=None):
         label = "SKU was" if excluded == 1 else "SKUs were"
         print(f"{excluded} {label} left out. See {output / 'cohort_exclusions.csv'}.")
     if arguments.sku_lead_times is not None:
-        filename = LEAD_TIME_PLAN_MARKDOWN if arguments.lead_time_plan_format == "markdown" else LEAD_TIME_PLAN_CSV
-        print(f"Review per-SKU lead times, shortages and quantities in {output / filename}.")
+        print(f"Review per-SKU lead times, shortages and quantities in {output / LEAD_TIME_PLAN_CSV}.")
     print(f"Open {output / 'index.html'} for the dashboard.")
     if arguments.pdf:
         print(f"Open {output / REPORT_FILENAME} for the PDF summary.")

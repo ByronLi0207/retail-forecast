@@ -1,6 +1,6 @@
 """Write the per-SKU assortment plan for a colleague to review."""
 
-from .publish import LEAD_TIME_PLAN_CSV, LEAD_TIME_PLAN_MARKDOWN
+from .publish import LEAD_TIME_PLAN_CSV
 
 
 STATUS_LABELS = {
@@ -20,16 +20,13 @@ HOLD_LABELS = {
 }
 
 
-def write_lead_time_plan(directory, plan, lead_times, summary, file_format):
+def write_lead_time_plan(directory, plan, lead_times, summary):
     keys = lead_times.set_index("sku").reindex(plan["sku"])
     report = plan.assign(
         source_sku=keys["source_sku"].to_numpy(),
         storecode=keys["storecode"].to_numpy() if "storecode" in keys else "",
         itemno=keys["itemno"].to_numpy() if "itemno" in keys else "",
         review_week=summary["forecast_week"],
-        review_weeks=summary["review_weeks"],
-        planning_method="Buffered mean" if summary["planning_policy"] == "buffered_baseline" else "Forecast",
-        service_quantile=f"{summary['service_quantile']:.0%}",
         on_hand=plan["on_hand"].astype("Int64").where(plan["inventory_source"].eq("provided")),
         units_per_pack=plan["pack_size"] if "pack_size" in plan else 1,
         minimum_units=plan["minimum_order_quantity"] if "minimum_order_quantity" in plan else 0,
@@ -44,32 +41,24 @@ def write_lead_time_plan(directory, plan, lead_times, summary, file_format):
         "itemno": "Item number",
         "review_week": "Review week",
         "lead_weeks": "Lead time (weeks)",
-        "review_weeks": "Review interval (weeks)",
         "protection_weeks": "Protection (weeks)",
         "protection_end_exclusive": "Protection ends before",
         "new_order_due_week": "New order due",
         "target_stock": "Stock target (units)",
         "on_hand": "On hand (units)",
         "on_order": "Open receipts counted (units)",
-        "short_before_new_order_units": "Short before new order arrives (units)",
+        "short_before_new_order_units": "Cumulative shortage before new order arrives (units)",
         "first_shortage_week": "First shortage week",
-        "shortage_units": "First shortage (units)",
+        "shortage_units": "Short in first shortage week (units)",
         "next_receipt_week": "Next open receipt",
         "order_quantity": "Suggested order (units)",
         "units_per_pack": "Units per pack",
         "minimum_units": "Minimum order (units)",
-        "planning_method": "Planning method",
-        "service_quantile": "Service quantile",
         "status": "Status",
         "hold_reason": "Hold reason",
         "batch_id": "Batch ID",
         "approval_expiry": "Approval expires (UTC)",
     }
     report = report[list(columns)].rename(columns=columns)
-    if file_format == "csv":
-        report.to_csv(directory / LEAD_TIME_PLAN_CSV, index=False, encoding="utf-8-sig")
-    else:
-        rows = ["| " + " | ".join(report.columns) + " |", "| " + " | ".join(["---"] * len(columns)) + " |"]
-        for cells in report.astype("string").fillna("").itertuples(index=False, name=None):
-            rows.append("| " + " | ".join(cells) + " |")
-        (directory / LEAD_TIME_PLAN_MARKDOWN).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    populated = (report.notna() & report.ne("")).any()
+    report.loc[:, populated].to_csv(directory / LEAD_TIME_PLAN_CSV, index=False, encoding="utf-8-sig")
