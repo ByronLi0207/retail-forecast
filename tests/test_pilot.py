@@ -65,10 +65,13 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
         assert plan["order_status"] == "hold" and "what_if" in plan["hold_reasons"]
         assert plan["order_ready_quantity"] is None
     assert (output / "index.html").resolve().parent == (output / "current").resolve()
+    assert not (output / "executive-summary.pdf").exists()
     assert (output / "order_ready.csv").read_text().splitlines() == [
         "sku,review_week,order_ready_quantity,approval_expires_at,run_id"
     ]
-    input_hashes = json.loads((output / "run_audit.json").read_text())["pilot_input_sha256"]
+    audit = json.loads((output / "run_audit.json").read_text())
+    assert "weekly_csv_sha256" not in audit
+    input_hashes = audit["pilot_input_sha256"]
     assert input_hashes["sales"] == hashlib.sha256(inactive.read_bytes()).hexdigest()
     assert input_hashes["inventory"] == hashlib.sha256(inventory.read_bytes()).hexdigest()
     assert input_hashes["inbound"] == hashlib.sha256(inbound.read_bytes()).hexdigest()
@@ -329,7 +332,7 @@ def test_fresh_live_date_uses_shared_approval_and_stale_snapshot_holds(tmp_path,
         assert client.get("/v1/skus/PANTRY-LG").status_code == 503
 
 
-def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatch):
+def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatch, capsys):
     examples = Path(__file__).resolve().parents[1] / "examples"
     output = tmp_path / "build"
     monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2024, 12, 30, 12, tzinfo=UTC))
@@ -348,7 +351,19 @@ def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatc
         "live_availability_path": availability,
     }
     settings = RunSettings(run_mode="live", planning_policy="buffered_baseline", service_quantile=0.90)
-    first = run_pipeline(output, tmp_path / "cache", settings, **options)
+    main([
+        "run", "--live", "--business-timezone", "UTC", "--output", str(output),
+        "--weekly-sales", str(options["weekly_sales_path"]), "--inventory", str(options["inventory_path"]),
+        "--inbound", str(inbound), "--receipts-complete-as-of", "2024-12-30",
+        "--live-availability", str(availability), "--planning-method", "buffered-mean",
+        "--service-quantile", "0.90", "--holding-cost", "0.08", "--shortage-cost", "1.50",
+    ])
+    summary = capsys.readouterr().out.splitlines()
+    assert summary[0] == "Live run for the week of 2024-12-30."
+    assert f"0 orders ready for approval in {output / 'order_ready.csv'}." in summary
+    assert f"Approvals paused. Review 1 unmatched receipt in {output / 'stock_exclusions.csv'}." in summary
+    assert all("coverage" not in line for line in summary)
+    first = json.loads((output / "snapshot.json").read_text())
     pantry = next(row for row in first["skus"] if row["sku"] == "PANTRY-LG")
     assert pantry["order_quantity"] == 366 and pantry["order_ready_quantity"] is None
     assert pantry["hold_reasons"] == ["unreconciled_receipts"]

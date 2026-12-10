@@ -57,7 +57,7 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 | `weekly_sales.parquet` | Trace the cleaned, dense SKU-by-week sales panel used by forecasts and the replay. |
 | `run_audit.json` | Check source checksum, screening counts, training and test settings, forecast selection, and protection-quantile calibration diagnostics. |
 | `snapshot.json` | Start the API with the same snapshot consumed by the dashboard. It includes inventory inputs for the recommendations. |
-| `executive-summary.pdf` | Share the two-page client readout and its simulation assumptions. |
+| `executive-summary.pdf` | Share a two-page summary of the plan and replay. Pass `--pdf` to generate it. |
 
 Start the frontier review with both lost-unit rate and holding cost. The lost-unit rate divides unmet units by observed sales units. The stockout rate counts the fraction of SKU-weeks with any unmet units. A model's 90% interval coverage reflects weekly forecasts in this replay. The buying quantile is a separate setting for cumulative protection demand. Use the empirical results to assess service under each setting.
 
@@ -115,42 +115,7 @@ uv run --locked retail-forecast export-approval --snapshot build-live/snapshot.j
   --output build-live/current-buyer-approval.csv
 ```
 
-Run the export just before buyer review and always use the active build's `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. An archived, stale, future-dated or historical snapshot, or a live ledger still needing reconciliation, fails the export. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
-
-## Freeze and evaluate an unseen retailer block
-
-Prepare a historical sales file with the usual `sku,week,units` schema. For this protocol, prepare separate availability ledgers with `sku,week,status` and an explicit `available` or `unavailable` status. Every modeled SKU-week needs verified coverage. A censored frozen-cohort block stops evaluation so results keep the original cohort.
-
-Before opening the later sales file, set costs, the candidate, the incumbent and both success thresholds. Preserve the printed manifest fingerprint in a separate, independently dated validation record. Supply opening stock on the first holdout Monday for every frozen SKU and the complete outstanding receipt ledger with each due Monday. These files use the same columns as the batch's inventory and inbound files. Here a header-only opening receipt file declares zero outstanding receipts. The freeze records both input fingerprints and the balances and arrival weeks used for replay. This synthetic exercise uses 60 units of opening stock and 35 dated receipt units. Its Buffered Q85 candidate is paired with Forecast Q85 and with the separate Forecast Q90 incumbent. The thresholds are 5% minimum relative modeled cost improvement and a 10% maximum simulated unmet-sales rate. On a repeat run use a new output directory.
-
-```bash
-mkdir -p build-validation
-uv run --locked python scripts/prospective_pilot.py freeze \
-  --history examples/prospective/history.csv \
-  --history-availability examples/prospective/history-availability.csv \
-  --manifest build-validation/pilot.json --calibration-weeks 8 --test-weeks 4 \
-  --policy buffered_baseline --service-quantile 0.85 \
-  --opening-stock examples/prospective/opening-stock.csv \
-  --opening-inbound examples/prospective/opening-inbound.csv \
-  --incumbent-policy forecast --incumbent-quantile 0.90 \
-  --minimum-cost-improvement 0.05 --maximum-unmet-unit-rate 0.10
-```
-
-After the frozen block has closed, set `PILOT_FINGERPRINT` to the retained digest and evaluate the separate sales and availability files.
-
-```bash
-uv run --locked python scripts/prospective_pilot.py evaluate \
-  --manifest build-validation/pilot.json --fingerprint "$PILOT_FINGERPRINT" \
-  --history examples/prospective/history.csv \
-  --history-availability examples/prospective/history-availability.csv \
-  --holdout examples/prospective/holdout.csv \
-  --holdout-availability examples/prospective/holdout-availability.csv \
-  --output build-validation/results.json
-```
-
-Evaluation checks the frozen code, dependency versions and history hashes. The JSON reports paired WAPE, protection-window pinball loss, simulated unmet sales units, modeled cost and paired weekly difference ranges. These ranges describe the evaluated weeks. Read `decision.status` for the threshold outcome against the same-quantile comparator and `incumbent_decision.status` for the outcome against the incumbent. Both pass in the synthetic example. Buffered Q85 costs GBP 14.00 with zero simulated unmet units out of 120 observed. Forecast Q85 costs GBP 41.96 with 22 unmet and Forecast Q90 costs GBP 32.02 with 15 unmet. Thirty of the 35 opening receipt units are due after the trial. For a retailer trial, supply retailer CSVs, independently verify availability and keep the simulation and the recorded operational service outcome with the pilot record.
-
-Keep retailer manifests in the buyer's private workspace because they contain SKU-level balances and receipt dates. The manifest includes the machine's UTC freeze timestamp. For evidence that the freeze predates opening the holdout, retain the printed digest in the independently dated validation record.
+Run the export just before buyer review and always use the active build's `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a standalone copy, a superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
 
 ## Serve the buying snapshot
 
@@ -200,6 +165,6 @@ The batch uses the host UID and GID so it can write to host-owned Linux mounts. 
 
 - For an interrupted first download, rerun with the same `--cache` directory to reuse the verified cache or continue the partial download. A checksum mismatch calls for checking the published source and the recorded digest.
 - For an inventory upload error, check the header, SKU membership in the modeled catalog, duplicate rows, and whole-unit quantities. For availability input, check the Monday date labels.
-- Release artifacts are written as a complete generation under `build/.runs/`. The atomic `build/current` symlink switches readers to the new run after generation finishes. Familiar paths such as `build/index.html` follow that pointer. Use a macOS or Linux output filesystem that supports symbolic links.
-- When copying several outputs together while the batch may run again, resolve `build/current` once and read each file from that specific run directory. Previous runs are kept for inspection and can be removed once readers have finished with them. A failed rerun leaves the active generation in place.
-- Run `uv run --locked pytest -q` to check the local installation. After rebuilding the default public demo, run `uv run --locked python scripts/check_outputs.py build --compare-release` to compare its metrics, replay, audit JSON, PDF text and embedded dashboard data with this release.
+- Each build saves a complete batch under `build/.runs/`. The atomic `build/current` symlink switches readers to the new run after generation finishes. Familiar paths such as `build/index.html` follow that pointer. Use a macOS or Linux output filesystem that supports symbolic links.
+- When copying several outputs together while the batch may run again, resolve `build/current` once and read each file from that specific run directory. Keep the active batch and the previous successful batch until you have checked the replacement. Archive older runs for as long as your buying records require. After readers and builds have stopped, remove superseded directories that are out of retention, keeping the directory pointed to by `build/current`. A failed rerun leaves the active generation in place.
+- Run `uv run --locked pytest -q` to check the local installation. After the small example above, run `uv run --locked python scripts/check_outputs.py build-inventory` to check that the plan, queues, dashboard and API agree.

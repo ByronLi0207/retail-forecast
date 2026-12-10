@@ -97,9 +97,9 @@ def test_missing_and_replaced_snapshots(tmp_path):
         assert client.get("/healthz").json()["forecast_week"] == "2011-12-12"
 
 
-def test_live_generation_identity_is_reported_and_legacy_approvals_are_held(tmp_path, current_time):
-    snapshot = tmp_path / "snapshot.json"
-    snapshot.write_text(json.dumps(_live_payload(RUN_ID)))
+def test_live_generation_identity_is_reported_and_legacy_approvals_are_held(current_time, published_build):
+    current, _, _ = published_build
+    snapshot = current / "snapshot.json"
     with TestClient(create_app(snapshot)) as client:
         assert client.get("/healthz").json()["run_id"] == RUN_ID
         row = client.get("/v1/skus/11111a").json()
@@ -150,12 +150,14 @@ def test_dated_receipt_schedule_must_match_saved_order_and_cutoff(tmp_path, curr
 
 
 @pytest.mark.parametrize("invalid", ["expired", "corrupt", "unreconciled"])
-def test_failed_file_export_preserves_the_preceding_csv(tmp_path, monkeypatch, capsys, current_time, invalid):
-    snapshot = tmp_path / "snapshot.json"
+def test_failed_file_export_preserves_the_preceding_csv(
+    tmp_path, monkeypatch, capsys, current_time, published_build, invalid,
+):
+    current, previous, _ = published_build
+    snapshot = previous / "snapshot.json"
     output = tmp_path / "buyer-approval.csv"
-    snapshot.write_text(json.dumps(_live_payload()))
     output.write_text("previous contents\n")
-    arguments = ["export-approval", "--snapshot", str(snapshot), "--output", str(output)]
+    arguments = ["export-approval", "--snapshot", str(current / "snapshot.json"), "--output", str(output)]
     main(arguments)
     assert list(csv.DictReader(output.read_text().splitlines())) == [{
         "sku": "11111A", "review_week": "2024-12-30", "order_ready_quantity": "90",
@@ -169,7 +171,7 @@ def test_failed_file_export_preserves_the_preceding_csv(tmp_path, monkeypatch, c
     elif invalid == "corrupt":
         snapshot.write_text("incomplete")
     else:
-        payload = _live_payload(NEXT_RUN_ID)
+        payload = _live_payload()
         payload["summary"]["unreconciled_receipt_count"] = 1
         payload["skus"][0].update(
             order_status="hold", order_ready_quantity=None, hold_reasons=["unreconciled_receipts"],
@@ -183,7 +185,7 @@ def test_failed_file_export_preserves_the_preceding_csv(tmp_path, monkeypatch, c
     if invalid == "unreconciled":
         assert "Reconcile positive receipts" in result.err
     assert output.read_bytes() == original
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["buyer-approval.csv", "snapshot.json"]
+    assert not list(tmp_path.glob(".approval-*"))
 
 
 @pytest.fixture
@@ -210,6 +212,24 @@ def test_same_week_exports_reject_a_superseded_published_generation(tmp_path, cu
 
     write_approval_export(tmp_path / "current" / "snapshot.json", stream)
     assert next(csv.DictReader(stream.getvalue().splitlines()))["run_id"] == NEXT_RUN_ID
+
+
+def test_same_week_export_rejects_a_detached_copy_of_the_superseded_snapshot(
+    tmp_path, current_time, published_build, capsys,
+):
+    current, previous, active = published_build
+    detached = tmp_path / "copied-snapshot.json"
+    detached.write_bytes((previous / "snapshot.json").read_bytes())
+    replacement = tmp_path / ".next"
+    replacement.symlink_to(active.relative_to(tmp_path))
+    replacement.replace(current)
+
+    with pytest.raises(SystemExit) as failure:
+        main(["export-approval", "--snapshot", str(detached)])
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "Use the current build's snapshot.json." in result.err
 
 
 def test_export_cannot_replace_the_producer_lock(tmp_path, current_time, published_build):

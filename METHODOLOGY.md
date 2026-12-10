@@ -153,39 +153,12 @@ terminal-cost scenario excludes inbound inventory. Lowest-cost ties preserve
 the reported policy order. A retailer can use its own costs, supplier
 constraints, and a fresh observation period to choose a policy.
 
-For the historical public benchmark, two additional 16-week test blocks
-precede the main evaluation and do not overlap each other. Each refits the
-cohort on its earlier training period and selects the candidate on its own
-calibration window. Both policy families use Q85 and the same simulation
-cost rates. WAPE differences pair identical SKU-weeks within each block and
-segment. The blocks were added after the main run was inspected and SKU sets
-can differ between blocks. The second block is the main run's calibration
-period. The exploratory development grid pools costs and unmet units
-over the two earlier blocks. It holds both cost rates fixed and
-ranks the two policy families and six quantiles by total cost, then unmet
-units, lower quantile and policy code. Freeze the selected development
-candidate, comparator and decision rules before a genuinely unseen later
-block. The [calendar comparison](results/calendar-block-validation.json)
-can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
-
-The prospective script freezes the cohort, model selection and evaluation dates
-before the holdout sales are read. It records dated opening stock and receipt
-inputs, their fingerprints, the candidate and same-quantile comparator, the
-incumbent's independently chosen family and quantile, supplier lead, cost rates
-and thresholds for minimum relative modeled cost improvement and maximum unmet
-unit rate. Every policy starts from the same recorded inventory. Frozen receipts
-arrive at the beginning of their scheduled week and reduce planned orders only
-while inside their protection window. The synthetic fallback uses stock
-estimated from sales with zero open receipts.
-Evaluation verifies the independently retained digest, reads the later CSV
-and scores the fixed policies on the frozen dates. All modeled SKU-weeks need
-explicit verified availability. A censored block is rejected, retaining the
-original cohort. The report includes weekly WAPE, cumulative-horizon pinball
-loss using settled windows, simulated unmet sales units, modeled cost and
-decisions against the frozen thresholds. Paired weekly cost and unmet-unit
-differences describe the evaluated weeks. The checked-in exercise uses
-synthetic sales, availability, opening stock and receipts.
-Use the procedure in the [analyst runbook](docs/runbook.md#freeze-and-evaluate-an-unseen-retailer-block).
+Before inspecting the unseen weeks, record the cohort, evaluation dates,
+supplier lead time, cost rates, and thresholds for modeled cost improvement
+and unmet sales. Compare the candidate with the other method at the same
+quantile and with the buyer's current policy. Start each policy with the same
+dated stock and open receipts. Verify availability for each SKU-week and
+report unmet sales and modeled cost under the agreed rules.
 
 For a dated inventory input, usable stock is recorded after receipts already
 due at the forecast Monday review. Outstanding receipts count as position

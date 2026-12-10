@@ -100,7 +100,6 @@
             <p class="hold-reasons" id="hold-reasons" role="status" hidden></p>
             <p id="pre-arrival-shortage" class="hold-reasons" role="status" hidden></p>
             <dl class="order-targets">
-              <div><dt>Reorder point</dt><dd id="reorder-point"></dd></div>
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
               <div><dt>Snapshot eligible</dt><dd id="order-ready-quantity"></dd></div>
               <div id="scenario-quantity-group" hidden><dt>Scenario only</dt><dd id="scenario-quantity"></dd></div>
@@ -198,7 +197,7 @@
       <p>Forecasts use observed sales. Replays simulate inventory against those sales.</p>
     </div>
   </footer>
-  <script id="run-data" type="application/json">$payload</script>
+  <template id="run-data">$payload</template>
   <script>$behavior</script>
 </body>
 </html>

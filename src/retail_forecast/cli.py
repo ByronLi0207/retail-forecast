@@ -12,6 +12,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Build artifacts from the public benchmark or a weekly sales CSV.")
     run.add_argument("--output", type=Path, default=Path("build"))
+    run.add_argument("--details", action="store_true", help="Show model and replay diagnostics.")
+    run.add_argument("--pdf", action="store_true", help="Include a two-page PDF summary.")
     run.add_argument("--cache", type=Path, default=Path(".cache/data"))
     run.add_argument("--calibration-weeks", type=int, default=16)
     run.add_argument("--test-weeks", type=int, default=16)
@@ -37,7 +39,8 @@ def main(argv=None):
     run.add_argument("--activity-dispositions", type=Path,
                      help="Dated buying decisions for live activity holds (sku,as_of,decision,reason).")
     export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV.")
-    export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
+    export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"),
+                        help="The current build's snapshot.json.")
     export.add_argument("--output", type=Path, help="Atomically replace this CSV on success. Defaults to standard output.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
@@ -67,6 +70,7 @@ def main(argv=None):
     elif arguments.business_timezone is not None:
         run.error("--business-timezone requires --live.")
     from .pipeline import RunSettings, run_pipeline
+    from .publish import REPORT_FILENAME
 
     defaults = RunSettings()
     settings = RunSettings(
@@ -93,22 +97,49 @@ def main(argv=None):
             live_availability_path=arguments.live_availability,
             activity_dispositions_path=arguments.activity_dispositions,
             ordering_constraints_path=arguments.ordering_constraints,
+            include_pdf=arguments.pdf,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")
     summary = payload["summary"]
-    champion = next(row for row in payload["metrics"] if row["model"] == summary["model"] and row["segment"] == "all")
-    coverage = champion["coverage"]
-    coverage_label = f"{coverage:.1%}" if coverage is not None else "unavailable"
-    print(f"Modeled {summary['training_skus']} SKUs. Rolling test: {summary['test_start']} to {summary['test_end']}.")
-    print(f"Selected {summary['model']}; empirical 90% interval coverage: {coverage_label}.")
-    print(f"Purchase plan: {summary['planning_model']}, Q{100 * summary['service_quantile']:.0f}. "
-          f"{summary['review_skus']} activity flags, {summary['held_skus']} SKUs held from approval.")
-    if summary["unmatched_stock_rows"]:
-        print(f"Reconcile {summary['unmatched_stock_rows']} unmatched stock rows in stock_exclusions.csv.")
-    if arguments.ordering_constraints is not None:
-        print("Supplier pack sizes and minimums applied. See raw_order_quantity and order_quantity in purchase_plan.csv.")
-    print(f"Forecast week {summary['forecast_week']}. Dashboard and handover available in {arguments.output}.")
+    output = arguments.output
+    live = summary["run_mode"] == "live"
+    quantity_field = "order_ready_quantity" if live else "scenario_quantity"
+    eligible = sum((sku[quantity_field] or 0) > 0 for sku in payload["skus"])
+    order = "order" if eligible == 1 else "orders"
+    print(f"{summary['run_mode'].title()} run for the week of {summary['forecast_week']}.")
+    if live:
+        print(f"{eligible} {order} ready for approval in {output / 'order_ready.csv'}.")
+    else:
+        print(f"{eligible} test {order} to review in {output / 'scenario_queue.csv'}.")
+    held = summary["held_skus"]
+    if held:
+        subject = "SKU needs" if held == 1 else "SKUs need"
+        print(f"{held} {subject} a check. See {output / 'purchase_plan.csv'} for hold reasons.")
+    receipts = summary["unreconciled_receipt_count"]
+    if live and receipts:
+        label = "receipt" if receipts == 1 else "receipts"
+        print(f"Approvals paused. Review {receipts} unmatched {label} in {output / 'stock_exclusions.csv'}.")
+    unmatched = summary["unmatched_stock_rows"] - (receipts if live else 0)
+    if unmatched:
+        label = "row" if unmatched == 1 else "rows"
+        print(f"Review {unmatched} unmatched stock {label} in {output / 'stock_exclusions.csv'}.")
+    excluded = summary["excluded_skus"]
+    if excluded:
+        label = "SKU was" if excluded == 1 else "SKUs were"
+        print(f"{excluded} {label} left out. See {output / 'cohort_exclusions.csv'}.")
+    print(f"Open {output / 'index.html'} for the dashboard.")
+    if arguments.pdf:
+        print(f"Open {output / REPORT_FILENAME} for the PDF summary.")
+    if arguments.details:
+        champion = next(row for row in payload["metrics"] if row["model"] == summary["model"] and row["segment"] == "all")
+        coverage = champion["coverage"]
+        coverage_label = f"{coverage:.1%}" if coverage is not None else "unavailable"
+        print(f"Modeled {summary['training_skus']} SKUs. Rolling test from {summary['test_start']} to {summary['test_end']}.")
+        print(f"Observed coverage of the nominal {summary['interval_level']:.0%} weekly interval "
+              f"for {summary['model']} was {coverage_label}.")
+        print(f"The purchase plan uses {summary['planning_model']} at the {summary['service_quantile']:.0%} ordering quantile.")
+        print(f"See {output / 'run_audit.json'} for input checks and run settings.")
 
 
 if __name__ == "__main__":

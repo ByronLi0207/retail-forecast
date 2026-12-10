@@ -7,7 +7,7 @@ from retail_forecast.dashboard import write_dashboard
 
 
 class DashboardMarkup(HTMLParser):
-    """Read script tags as the browser's HTML tokenizer sees them."""
+    """Read the embedded data and count executable script tags."""
 
     def __init__(self):
         super().__init__()
@@ -16,13 +16,14 @@ class DashboardMarkup(HTMLParser):
         self.in_payload = False
 
     def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
         if tag == "script":
-            attrs = dict(attrs)
             self.scripts.append(attrs)
-            self.in_payload = attrs.get("id") == "run-data"
+        if tag == "template" and attrs.get("id") == "run-data":
+            self.in_payload = True
 
     def handle_endtag(self, tag):
-        if tag == "script":
+        if tag == "template":
             self.in_payload = False
 
     def handle_data(self, data):
@@ -31,7 +32,7 @@ class DashboardMarkup(HTMLParser):
 
 
 def test_dashboard_embeds_literal_sku_description_without_creating_scripts(tmp_path):
-    description = "Gift & card </script><script>alert(1)</script>"
+    description = "Gift & card </template></script><script>alert(1)</script>"
     payload = {"skus": [{"sku": "1", "description": description}]}
     target = tmp_path / "site" / "index.html"
 
@@ -39,7 +40,6 @@ def test_dashboard_embeds_literal_sku_description_without_creating_scripts(tmp_p
 
     dashboard = DashboardMarkup()
     dashboard.feed(target.read_text(encoding="utf-8"))
-    assert len(dashboard.scripts) == 2
-    assert dashboard.scripts[0].get("type") == "application/json"
+    assert len(dashboard.scripts) == 1
     assert all("src" not in script for script in dashboard.scripts)
     assert json.loads("".join(dashboard.data)) == payload

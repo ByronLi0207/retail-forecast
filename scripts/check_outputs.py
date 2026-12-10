@@ -1,7 +1,6 @@
-"""Check the public-data handover and serve its results through the API in process."""
+"""Check that a batch's files agree with each other and with its API responses."""
 
 import argparse
-import csv
 from datetime import date
 import json
 import math
@@ -10,18 +9,12 @@ import re
 
 from fastapi.testclient import TestClient
 import pandas as pd
-from pypdf import PdfReader
 
 from retail_forecast.api import create_app
 from retail_forecast.approval import APPROVAL_COLUMNS, approval_window, business_zone
 from retail_forecast.inventory import apply_order_constraints
 
 
-INTEGER_COLUMNS = {
-    "n", "n_mase", "n_intervals", "units", "observed_units", "lost_units", "sku_weeks", "stockout_sku_weeks",
-    "holding_unit_weeks", "ordered_units", "ending_on_hand_units", "ending_on_order_units",
-}
-LABEL_COLUMNS = {"model", "segment", "policy", "pareto"}
 EXCLUSION_REASONS = {"insufficient_positive_history", "late_first_sale", "segment_cap", "confirmed_unavailability"}
 HOLD_REASONS = {
     "assumed_stock", "activity_review", "thin_calibration", "unverified_receipts",
@@ -34,70 +27,34 @@ MAX_ON_ORDER = 3_999_999_996
 def compare_payloads(actual, expected, path="artifact"):
     """Check exact structure and discrete fields, allowing numeric export roundoff."""
     if type(actual) is not type(expected):
-        raise AssertionError(f"Release drift at {path}: value type changed")
+        raise AssertionError(f"Mismatch at {path}: value types differ")
     if isinstance(actual, dict):
         if actual.keys() != expected.keys():
-            raise AssertionError(f"Release drift at {path}: fields changed")
+            raise AssertionError(f"Mismatch at {path}: fields differ")
         for key in sorted(actual):
             compare_payloads(actual[key], expected[key], f"{path}.{key}")
     elif isinstance(actual, list):
         if len(actual) != len(expected):
-            raise AssertionError(f"Release drift at {path}: record count changed")
+            raise AssertionError(f"Mismatch at {path}: record counts differ")
         for index, (item, reference) in enumerate(zip(actual, expected)):
             compare_payloads(item, reference, f"{path}[{index}]")
     elif isinstance(actual, float):
         if not math.isclose(actual, expected, rel_tol=1e-8, abs_tol=1e-9):
-            raise AssertionError(f"Release drift at {path}: numeric value changed beyond roundoff")
+            raise AssertionError(f"Mismatch at {path}: numeric values differ beyond roundoff")
     elif actual != expected:
-        raise AssertionError(f"Release drift at {path}: value changed")
+        raise AssertionError(f"Mismatch at {path}: values differ")
 
 
 def dashboard_data(html):
-    matches = re.findall(r'<script\b[^>]*\bid="run-data"[^>]*>(.*?)</script>', html, flags=re.DOTALL)
+    matches = re.findall(r'<(template|script)\b[^>]*\bid="run-data"[^>]*>(.*?)</\1>', html, flags=re.DOTALL)
     if len(matches) != 1:
         raise AssertionError("Dashboard must contain exactly one run-data payload")
-    return json.loads(matches[0])
-
-
-def csv_payload(path):
-    def parse(column, value):
-        if column in LABEL_COLUMNS or value == "":
-            return value
-        return (int if column in INTEGER_COLUMNS else float)(value)
-
-    with path.open(encoding="utf-8", newline="") as stream:
-        reader = csv.DictReader(stream)
-        rows = [{key: parse(key, value) for key, value in row.items()} for row in reader]
-        return {"columns": reader.fieldnames, "rows": rows}
+    _, payload = matches[0]
+    return json.loads(payload)
 
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def pdf_payload(path):
-    return [" ".join((page.extract_text() or "").split()) for page in PdfReader(str(path)).pages]
-
-
-def compare_release(directory, data, release, calendar_blocks=None):
-    handover = release / "results"
-    for generated, committed in (
-        ("metrics.csv", "forecast-metrics.csv"), ("policy_frontier.csv", "policy-frontier.csv")
-    ):
-        compare_payloads(csv_payload(directory / generated), csv_payload(handover / committed), committed)
-    audit = "run-audit.json"
-    compare_payloads(read_json(directory / "run_audit.json"), read_json(handover / audit), audit)
-    report = "executive-summary.pdf"
-    compare_payloads(pdf_payload(directory / report), pdf_payload(handover / report), report)
-    published = dashboard_data((release / "docs/index.html").read_text(encoding="utf-8"))
-    compare_payloads(data, published, "docs/index.html")
-    calendar_file = "calendar-block-validation.json"
-    calendar = read_json(handover / calendar_file)
-    if calendar_blocks is not None:
-        compare_payloads(read_json(calendar_blocks), calendar, calendar_file)
-    print("Regenerated metrics, policy frontier, audit JSON, report text and dashboard data match the release.")
-    if calendar_blocks is not None:
-        print("Regenerated earlier calendar blocks match the release.")
 
 
 def approval_rows(snapshot):
@@ -155,7 +112,7 @@ def approval_rows(snapshot):
     return sorted(ready_rows, key=lambda row: row["sku"]), sorted(scenario_rows, key=lambda row: row["sku"])
 
 
-def main(directory: Path) -> dict:
+def main(directory: Path) -> None:
     snapshot_path = directory / "snapshot.json"
     snapshot = read_json(snapshot_path)
     summary = snapshot["summary"]
@@ -170,12 +127,8 @@ def main(directory: Path) -> dict:
     forecasts = pd.read_csv(directory / "forecasts.csv")
     metrics = pd.read_csv(directory / "metrics.csv")
     policies = pd.read_csv(directory / "policy_frontier.csv")
-    report_pages = pdf_payload(directory / "executive-summary.pdf")
     html = (directory / "index.html").read_text(encoding="utf-8")
 
-    assert len(report_pages) == 2
-    assert "Replenishment results" in report_pages[0]
-    assert "Forecast reliability" in report_pages[1]
     assert "<html lang=\"en\">" in html and "Retail replenishment" in html
     preparation = audit["preparation"]
     assert preparation["modeled_skus"] == len(plan) == summary["training_skus"]
@@ -305,22 +258,14 @@ def main(directory: Path) -> dict:
         assert client.get(url, params={"on_hand": 0, "on_order": MAX_ON_ORDER + 1}).status_code == 422
     print(
         f"Verified {len(plan)} SKU plans, {len(exclusions)} cohort exclusions, {len(backtest)} backtest rows, "
-        f"{len(ready)} order-ready rows, {len(scenarios)} scenario rows, {len(policies)} policies, "
-        "2 PDF pages and 6 API calls."
+        f"{len(ready)} order-ready rows, {len(scenarios)} scenario rows, {len(policies)} policies and 6 API calls."
     )
-    return embedded
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--compare-release", action="store_true", help="Compare results to the checked-in default release.")
-    parser.add_argument("--calendar-blocks", type=Path, help="Compare a regenerated calendar-block JSON in release mode.")
     args = parser.parse_args()
-    if args.calendar_blocks and not args.compare_release:
-        parser.error("--calendar-blocks requires --compare-release")
     current = args.directory / "current"
     directory = current.resolve(strict=True) if current.is_symlink() else args.directory
-    data = main(directory)
-    if args.compare_release:
-        compare_release(directory, data, Path(__file__).resolve().parents[1], args.calendar_blocks)
+    main(directory)

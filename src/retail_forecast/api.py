@@ -1,6 +1,5 @@
 """Read-only FastAPI service over a complete, atomically replaced forecast snapshot."""
 
-from contextlib import nullcontext
 import csv
 from datetime import date, timedelta
 from functools import lru_cache
@@ -243,6 +242,12 @@ def _write_approval_rows(stream, summary, products):
 def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path | None = None) -> None:
     """Validate a live generation and optionally replace an export file atomically."""
     source = snapshot_path.resolve(strict=True)
+    if source.name != "snapshot.json" or source.parent.parent.name != ".runs":
+        raise ValueError("Use the current build's snapshot.json. A standalone copy cannot be checked.")
+    build_root = source.parents[2]
+    current = build_root / "current"
+    producer_lock = build_root / ".build.lock"
+
     revision = _snapshot_revision(source)
     summary, products = _read_snapshot(source)
     window = summary.approval_window()
@@ -251,28 +256,27 @@ def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path |
     if summary.unreconciled_receipt_count:
         raise ValueError("Reconcile positive receipts for unknown SKUs before exporting approvals.")
 
-    published = source.name == "snapshot.json" and source.parent.parent.name == ".runs"
-    build_root = source.parents[2] if published else None
-    active = build_root / "current" / "snapshot.json" if build_root is not None else snapshot_path
-    if published and source.parent.name != f"run-{summary.run_id}":
+    if source.parent.name != f"run-{summary.run_id}":
         raise ValueError("Snapshot run ID disagrees with the published generation.")
 
     def verify_current():
         if not window.is_current():
             raise ValueError("A current live approval snapshot is required. Rerun with current sales and stock.")
-        if active.resolve(strict=True) != source or _snapshot_revision(active) != revision:
+        if not current.is_symlink() or not current.is_dir():
+            raise ValueError("The active batch is unavailable. Export from the current build.")
+        if current.resolve() != source.parent or _snapshot_revision(source) != revision:
             raise ValueError("The approval snapshot was superseded. Export from the current build.")
 
     verify_current()
     if output is None:
         buffer = StringIO()
         _write_approval_rows(buffer, summary, products)
-        verify_current()
-        stream.write(buffer.getvalue())
+        with FileLock(producer_lock, timeout=240):
+            verify_current()
+            stream.write(buffer.getvalue())
         return
 
     destination = output.resolve()
-    producer_lock = build_root / ".build.lock" if build_root is not None else None
     if destination in (source, producer_lock) or ".runs" in destination.parent.parts:
         raise ValueError("Choose an approval export path outside the batch generation.")
     with TemporaryDirectory(prefix=".approval-", dir=output.parent) as stage:
@@ -282,8 +286,7 @@ def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path |
             _write_approval_rows(temporary, summary, products)
             temporary.flush()
             os.fsync(temporary.fileno())
-        publication = FileLock(producer_lock, timeout=240) if producer_lock is not None else nullcontext()
-        with publication:
+        with FileLock(producer_lock, timeout=240):
             verify_current()
             staged.replace(output)
 

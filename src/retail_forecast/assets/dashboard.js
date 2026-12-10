@@ -1,6 +1,6 @@
 "use strict";
 
-const run = JSON.parse(document.getElementById("run-data").textContent);
+const run = JSON.parse(document.getElementById("run-data").content.textContent);
 const {summary = {}, skus = [], policies = [], metrics = []} = run;
 const hasUciCredit = summary.dataset_url === "https://doi.org/10.24432/C5CG6D" ||
   (!Object.hasOwn(summary, "dataset_url") && ["Online Retail II", "UCI Online Retail II"].includes(summary.dataset));
@@ -386,9 +386,7 @@ function renderProduct() {
   write("point-value", `${format(product.point)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
   write("interval-value", `${format(product.lower)} to ${format(product.upper)} units`);
-  for (const field of ["reorder_point", "target_stock"]) {
-    write(field.replaceAll("_", "-"), format(product[field], integer));
-  }
+  write("target-stock", format(product.target_stock, integer));
   let source = product.inventory_source === "provided"
     ? "Saved inventory was supplied for this SKU."
     : "Snapshot inventory is assumed. Confirm balances before ordering.";

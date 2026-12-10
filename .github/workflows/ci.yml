@@ -28,14 +28,17 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked
       - name: Run tests and source checks
-        run: |
-          # Includes the fresh live-approval and prospective-pilot tests.
-          uv run --locked pytest
-      - name: Rebuild public data artifacts
+        run: uv run --locked pytest
+      - name: Check installed CLI with the bundled example
         if: matrix.python == '3.12'
         run: |
-          uv run --locked retail-forecast run
-          uv run --locked python scripts/check_outputs.py build
+          uv run --locked --no-editable retail-forecast run \
+            --weekly-sales examples/weekly_sales.csv \
+            --inventory examples/inventory.csv --inbound examples/inbound.csv \
+            --receipts-complete-as-of 2024-12-30 \
+            --planning-method buffered-mean --service-quantile 0.90
+          test ! -e build/executive-summary.pdf
+          uv run --locked --no-sync python scripts/check_outputs.py build
       - name: Verify static buyer dashboard in Chromium
         if: matrix.python == '3.12'
         run: |
@@ -59,7 +62,7 @@ jobs:
             --inventory /input/inventory.csv --inbound /input/inbound.csv \
             --receipts-complete-as-of 2024-12-30 \
             --planning-method buffered-mean
-          uv run --locked python scripts/check_outputs.py "$pilot_root/output"
+          test -s "$pilot_root/output/scenario_queue.csv"
           container_id="$(docker run --detach --user "$host_user" --publish 127.0.0.1::8000 \
             --mount "type=bind,source=$pilot_root/output,target=/app/build,readonly" \
             retail-forecast:smoke serve --host 0.0.0.0)"
@@ -67,32 +70,3 @@ jobs:
           address="$(docker port "$container_id" 8000/tcp)"
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 \
             "http://$address/healthz"
-          curl --fail --silent --show-error "http://$address/v1/skus/PANTRY-LG" | uv run --locked python -c \
-            'import json, sys; sku = json.load(sys.stdin); assert sku["planning_policy"] == "buffered_baseline"; assert (sku["on_hand"], sku["on_order"], sku["inbound_after_protection"]) == (12, 5, 90); assert sku["order_status"] == "scenario_ready" and sku["scenario_quantity"] == 210 and sku["order_ready_quantity"] is None'
-          curl --fail --silent --show-error "http://$address/v1/skus/PANTRY-LG?on_hand=0&on_order=0" | uv run --locked python -c \
-            'import json, sys; sku = json.load(sys.stdin); assert sku["order_quantity"] > 0; assert sku["order_status"] == "hold" and "what_if" in sku["hold_reasons"]; assert sku["order_ready_quantity"] is None and sku["scenario_quantity"] is None; assert (sku["inventory_source"], sku["saved_inventory_source"], sku["saved_inventory_as_of"]) == ("scenario", "provided", "2024-12-30"); assert (sku["receipt_source"], sku["saved_receipt_source"]) == ("scenario", "provided")'
-
-  release-snapshot:
-    # The committed release artifacts were generated on Apple silicon. Linux x86 floating point
-    # rounds one interval-boundary count differently, so the exact release comparison runs on macOS.
-    runs-on: macos-15
-    timeout-minutes: 15
-    env:
-      UV_PYTHON: "3.12"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.11.26"
-          python-version: "3.12"
-      - name: Install locked dependencies
-        run: uv sync --locked
-      - name: Reproduce the committed release artifacts
-        run: |
-          uv run --locked retail-forecast run
-          calendar_blocks="$RUNNER_TEMP/calendar-block-validation.json"
-          uv run --locked python scripts/validate_calendar_blocks.py --output "$calendar_blocks"
-          uv run --locked python scripts/check_outputs.py build --compare-release --calendar-blocks "$calendar_blocks"

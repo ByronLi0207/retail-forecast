@@ -19,7 +19,7 @@ async function checkLiveRollover(browser, file) {
   const page = await browser.newPage({ locale: "en-GB", timezoneId: "Pacific/Honolulu" });
   try {
     const html = await fs.readFile(file, "utf8");
-    const runData = /(<script[^>]+id="run-data"[^>]*>)([^]*?)(<\/script>)/;
+    const runData = /(<template id="run-data">)([^]*?)(<\/template>)/;
     const snapshot = JSON.parse(html.match(runData)[2]);
     snapshot.summary.run_mode = "live";
     snapshot.summary.forecast_week = "2026-11-30";
@@ -130,7 +130,7 @@ async function checkDashboard(browser, file) {
       return route.abort();
     });
     await page.goto(pathToFileURL(path.resolve(file)).href);
-    const snapshot = JSON.parse(await page.locator("#run-data").textContent());
+    const snapshot = JSON.parse(await page.locator("#run-data").evaluate(element => element.content.textContent));
     const search = page.getByRole("searchbox", { name: "Search catalog" });
     const picker = page.getByRole("combobox", { name: "Select product" });
     const products = picker.locator("option");
@@ -147,6 +147,8 @@ async function checkDashboard(browser, file) {
     assert.equal(await page.locator("#demand-chart svg").count(), 1);
 
     const selected = snapshot.skus.find(item => item.sku === sku);
+    assert.equal(await page.locator("#reorder-point").count(), 0);
+    assert.equal(await page.locator("#target-stock").textContent(), displayQuantity(selected.target_stock));
     const order = page.locator("#order-quantity");
     const ready = page.locator("#order-ready-quantity");
     const scenario = page.locator("#scenario-quantity");

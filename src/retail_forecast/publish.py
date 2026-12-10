@@ -5,10 +5,10 @@ from pathlib import Path
 import stat
 from uuid import uuid4
 
+REPORT_FILENAME = "executive-summary.pdf"
 ARTIFACTS = (
     "backtest.parquet",
     "cohort_exclusions.csv",
-    "executive-summary.pdf",
     "forecasts.csv",
     "index.html",
     "metrics.csv",
@@ -45,6 +45,10 @@ def publish_run(stage: Path, output: Path, *, run_id: str | None = None) -> Path
     runs.mkdir(exist_ok=True)
     current = output / "current"
     paths = [output / name for name in ARTIFACTS]
+    report = output / REPORT_FILENAME
+    if (stage / report.name).is_file() or report.is_symlink() or report.exists():
+        # Keep a previously installed alias on the same atomic pointer.
+        paths.append(report)
     for path in paths:
         target = Path("current") / path.name
         if path.is_symlink() and path.readlink() != target:

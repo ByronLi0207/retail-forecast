@@ -6,11 +6,11 @@ The dated example, the public-data results, the local API and Docker use, data s
 
 Weekly SKU forecasts with measured uncertainty, purchase-order suggestions, and a replay of the cost and availability trade-off.
 
-[Download the offline dashboard HTML](index.html?raw=1) · [Executive summary](../results/executive-summary.pdf) · [Analyst runbook](runbook.md)
+[Open the interactive dashboard](https://htmlpreview.github.io/?https://github.com/ByronLi0207/retail-forecast/blob/main/docs/index.html) · [Analyst runbook](runbook.md)
 
 ![Buyer dashboard screenshot from the public data run, showing actual weekly sales, a forecast interval and an inventory-based order suggestion](dashboard.png)
 
-A buying team can look up a SKU, see its recent sales and next-week prediction interval, and enter on-hand and inbound units to test an order. Open the downloaded HTML in a browser to explore the demo offline. The analyst can run the same workflow on the public benchmark or a retailer's weekly sales file.
+A buying team can look up a SKU, see its recent sales and next-week prediction interval, and enter on-hand and inbound units to test an order. For offline use, open `docs/index.html` from your local copy of this repository. The analyst can run the same workflow on the public benchmark or a retailer's weekly sales file.
 
 In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inbound. The indicative order becomes 1,631 units and stays on hold as a what-if. Use Reset to return to the saved snapshot, then open SKU 37410 to see an activity hold and the item's last sale week.
 
@@ -31,7 +31,7 @@ uv run --locked retail-forecast serve --snapshot build-pilot/snapshot.json --por
 curl -fsS http://127.0.0.1:8001/v1/skus/PANTRY-LG
 ```
 
-The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](runbook.md) covers the checked export and a prospective pilot with dated balances and buyer thresholds.
+The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](runbook.md) covers the checked export and how to reconcile the input files.
 
 ## Results from the public data run
 
@@ -49,8 +49,6 @@ Relative to the unbuffered mean, it lowered modeled cost by GBP 68,239 (35.5%), 
 
 The demo showcases Forecast Q85 so buyers can follow the selected forecasting model from weekly uncertainty through the calibrated purchase quantity. For a trial, price holding and shortages at the buyer's rates and set an acceptable unmet-sales rate. On development weeks, choose the lowest-cost buffered option that meets that rate, breaking ties by lower unmet sales. Freeze the candidate, the same-quantile forecast comparator and the current buying policy before evaluating unseen weeks. At the public replay rates, an illustrative 10% cap selects Buffered Q90 at 8.2% simulated unmet sales.
 
-![Policy comparison from the public data run, showing matched Q85 options and shortage cost sensitivity](dashboard.png)
-
 The default run evaluates 240 of 4,675 cleaned SKUs over 16 weekly origins, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored 55.7% WAPE versus 57.8% for the trailing four-week mean, with 0.83 MASE. The nominal 90% intervals covered 90.0% of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound 7.7% of the time and fell below the lower bound 2.2% of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](../results/forecast-metrics.csv) cover all four methods and demand segments.
 
 | Held-out segment | Observed units | Valid intervals | WAPE | MASE | Coverage | Above upper | Mean width |
@@ -61,11 +59,9 @@ The default run evaluates 240 of 4,675 cleaned SKUs over 16 weekly origins, from
 
 High-volume items account for 92.6% of the 410,920 units in aggregate WAPE. On the same 1,280 intermittent SKU-weeks, exponential smoothing scored 71.6% WAPE and 1.044 MASE versus 71.7% WAPE and 1.034 MASE for the four-week mean.
 
-The WAPE edge varied across two earlier 16-week blocks added after inspecting the main run. Gradient boosting scored 72.6% versus 71.5% for the four-week mean, and its Q85 replay cost GBP 4,934 more than the matched buffered mean. In the next block, exponential smoothing scored 62.3% versus 64.2%, and its Q85 replay cost GBP 893 less. Each block refits its own training-only cohort and pairs the same SKU-weeks. The second block is the main run's calibration period. The pooled development ranking compares 12 calibrated policies. Across the two blocks, buffered Q85 had the lowest pooled modeled cost, GBP 216,425.44 with 12.12% of units unmet, compared with GBP 220,466.22 and 13.29% for the configured forecast Q85. The audit records buffered Q85 as a candidate for a later unseen block, with the operational default configured separately. See the [paired calendar-block results](../results/calendar-block-validation.json).
-
 A purchase plan shows dated receipts, projected shortages before arrivals, last sale week, indicative quantity and holds. Historical runs write eligible test quantities to `scenario_queue.csv`. Live approvals require verified availability for the last four completed weeks. The offline view is advisory. For buyer review, use the checked `export-approval` command from the active build and use the recorded generation ID to identify current rows.
 
-Both policies update from the same recorded weekly sales even after a simulated stockout. This replay cannot estimate how an actual stockout would change the sales used for future forecasts. The bundled prospective exercise uses synthetic data.
+Both policies update from the same recorded weekly sales even after a simulated stockout. This replay cannot estimate how an actual stockout would change the sales used for future forecasts.
 
 ## Run it
 
@@ -75,7 +71,7 @@ Use [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.
 uv run --locked retail-forecast run
 ```
 
-This command installs the locked environment if needed, fetches the 43.5 MiB public archive, and creates `build/index.html`, the PDF, the Parquet audit tables, and the forecast and order CSVs. Subsequent runs reuse the verified `.cache/data/` archive. The [analyst runbook](runbook.md) documents the output files, input CSVs, cost settings, Docker commands, and scenario checks.
+This command installs the locked environment if needed, fetches the 43.5 MiB public archive, and creates `build/index.html`, the Parquet audit tables, and the forecast and order CSVs. Pass `--pdf` for a two-page summary. Subsequent runs reuse the verified `.cache/data/` archive. The [analyst runbook](runbook.md) documents the output files, input CSVs, cost settings, Docker commands, and scenario checks.
 
 ### Serve the public benchmark
 
@@ -90,7 +86,7 @@ The override supplies both inventory counts at the forecast review date and reca
 
 ## Data and license
 
-Chen, D. (2012). *Online Retail II* [Dataset]. UCI Machine Learning Repository. [DOI and official dataset page](https://doi.org/10.24432/C5CG6D). UCI releases it under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), which permits redistribution and adaptation with attribution. Published demo artifacts adapt the data by filtering transactions, aggregating SKU-weeks, and modeling and replaying the resulting sales. The workbook is downloaded separately, and the pipeline reads only the columns needed for sales and product labels. The code and documentation are [MIT-licensed](LICENSE).
+Chen, D. (2012). *Online Retail II* [Dataset]. UCI Machine Learning Repository. [DOI and official dataset page](https://doi.org/10.24432/C5CG6D). UCI releases it under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), which permits redistribution and adaptation with attribution. Published demo artifacts adapt the data by filtering transactions, aggregating SKU-weeks, and modeling and replaying the resulting sales. The workbook is downloaded separately, and the pipeline reads only the columns needed for sales and product labels. The code and documentation are [MIT-licensed](../LICENSE).
 
 The cleaner checks the sheet overlap, removes one identical copy of the overlapping transactions, excludes returns, cancellations, administrative codes and implausible prices, and keeps full Monday-Sunday periods. Cohort membership and sales segments come from the earlier training window. The [methodology](../METHODOLOGY.md) gives exact rules, forecast timing, metric denominators, calibration and replay equations.
 

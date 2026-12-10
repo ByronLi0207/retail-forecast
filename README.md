@@ -1,6 +1,6 @@
 # retail-forecast
 
-Forecast weekly sales by SKU and turn those forecasts into suggested order quantities. Supply weekly sales and, if available, stock on hand and inbound receipts. The run writes a dashboard, a purchase plan and a replay of ordering policies over past weeks.
+For retail buyers and replenishment analysts deciding how many units to order next week. Give it weekly sales by SKU and, if available, stock on hand and open receipts. You get a purchase plan, a dashboard and a comparison of how different ordering rules would have performed in past weeks.
 
 ![The dashboard for one SKU: weekly sales with next week's forecast and interval, the suggested order quantity, and a table comparing ordering policies.](docs/dashboard.png)
 
@@ -18,14 +18,13 @@ uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
 ```
 
 ```text
-Modeled 4 SKUs. Rolling test: 2024-09-09 to 2024-12-23.
-Selected gradient_boosting; empirical 90% interval coverage: 87.5%.
-Purchase plan: trailing_mean, Q90. 0 activity flags, 3 SKUs held from approval.
-Forecast week 2024-12-30. Dashboard and handover available in build-pilot.
+Historical run for the week of 2024-12-30.
+1 test order to review in build-pilot/scenario_queue.csv.
+3 SKUs need a check. See build-pilot/purchase_plan.csv for hold reasons.
+Open build-pilot/index.html for the dashboard.
 ```
 
-Open `build-pilot/index.html`. The example files are small and synthetic.
-This is a historical run. Its eligible orders go into `scenario_queue.csv`.
+The example files are small and synthetic. Add `--details` to see the forecast model, measured interval coverage and ordering quantile. Add `--pdf` to include a two-page summary.
 
 ## Supplier ordering constraints
 
@@ -71,13 +70,14 @@ Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complet
 | --- | --- |
 | `index.html` | the dashboard; it works offline |
 | `forecasts.csv` | point forecast and interval for each SKU |
-| `purchase_plan.csv` | reorder point, target stock and suggested quantity |
+| `purchase_plan.csv` | target stock, suggested quantity and hold reasons |
 | `order_ready.csv` | eligible positive orders from a live run |
 | `scenario_queue.csv` | eligible positive orders from a historical run |
 | `cohort_exclusions.csv` | why a SKU was left out of the forecast |
+| `stock_exclusions.csv` | inventory and receipt rows to reconcile |
 | `metrics.csv` | forecast accuracy of each model in the rolling test |
 | `policy_frontier.csv` | holding cost against unmet sales for each ordering policy |
-| `executive-summary.pdf` | a two-page summary |
+| `executive-summary.pdf` | a two-page summary when you pass `--pdf` |
 
 Check `hold_reasons` in `purchase_plan.csv` when a SKU is held. `pre_arrival_shortage_weeks` lists projected shortages before dated receipts arrive.
 
@@ -87,13 +87,18 @@ Four forecasting models (seasonal naive, a trailing four-week mean, exponential 
 
 ## A larger run
 
-`uv run --locked retail-forecast run` with no files downloads the public Online Retail II dataset (43.5 MiB, UCI, CC BY 4.0) and runs 240 SKUs over 16 test weeks. In that run the nominal 90% intervals contained 90.0% of 3,840 held-out weekly observations. [Download the dashboard HTML](docs/index.html?raw=1) and open it in a browser. The tables are in [results/](results/), and the numbers and their caveats are written up in [docs/details.md](docs/details.md).
+`uv run --locked retail-forecast run` with no files downloads the public Online Retail II dataset (43.5 MiB, UCI, CC BY 4.0) and runs 240 SKUs over 16 test weeks. In that run the nominal 90% intervals contained 90.0% of 3,840 held-out weekly observations. Try changing stock on hand in the [interactive dashboard](https://htmlpreview.github.io/?https://github.com/ByronLi0207/retail-forecast/blob/main/docs/index.html). The tables and their caveats are in [docs/details.md](docs/details.md).
 
 ## Limits
 
 - Sales are not demand. Weeks with no stock look like weeks with no interest unless you supply availability data.
 - The costs in the replay are illustrative rates. Savings in your accounts depend on your own costs, lead times and pack sizes.
 - Interval coverage is an average over SKUs and weeks. Individual SKUs can do worse.
+- `export-approval` exits with code 1 for a standalone snapshot copy or a superseded batch. Use the active build's `snapshot.json`.
+
+```text
+Approval export failed: Use the current build's snapshot.json. A standalone copy cannot be checked.
+```
 
 ## More
 

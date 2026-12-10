@@ -43,3 +43,22 @@ def test_publish_rejects_incomplete_stage_before_switch(tmp_path):
     with pytest.raises(ValueError, match="Missing"):
         publish_run(stage, output)
     assert (output / "snapshot.json").read_text() == "one"
+
+
+def test_optional_report_follows_the_active_generation(tmp_path):
+    output = tmp_path / "outputs"
+    output.mkdir()
+    name = "executive-summary.pdf"
+    publish_run(_stage(tmp_path / "default", "one"), output)
+    assert not (output / name).exists()
+
+    with_report = _stage(tmp_path / "report", "two")
+    (with_report / name).write_text("report for run two")
+    report_run = publish_run(with_report, output)
+    assert (output / name).read_text() == "report for run two"
+    assert (output / name).resolve() == report_run / name
+
+    publish_run(_stage(tmp_path / "new", "three"), output)
+    assert (output / "snapshot.json").read_text() == "three"
+    assert not (output / name).exists()
+    assert (report_run / name).read_text() == "report for run two"

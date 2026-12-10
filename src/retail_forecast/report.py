@@ -56,7 +56,7 @@ def _rule(pdf, y):
 def _header(pdf, page, title, subtitle, source):
     pdf.setFillColor(INK)
     pdf.rect(0, 683, letter[0], 109, fill=1, stroke=0)
-    _line(pdf, LEFT, 767, "RETAIL FORECAST  /  EXECUTIVE HANDOVER", 9, bold=True, color=colors.white)
+    _line(pdf, LEFT, 767, "Retail forecast", 9, bold=True, color=colors.white)
     _line(pdf, LEFT, 723, title, 29, bold=True, color=colors.white)
     _line(pdf, LEFT, 700, subtitle, 10, color=colors.HexColor("#d1e6dc"))
     _rule(pdf, 52)
@@ -190,8 +190,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     source = "UCI Online Retail II  |  Chen (2012)  |  CC BY 4.0" if public_source else summary["dataset"]
 
     pdf = canvas.Canvas(str(path), pagesize=letter, invariant=1)
-    pdf.setTitle("Retail Forecast | Executive Summary")
-    pdf.setAuthor("ByronLi0207")
+    pdf.setTitle("Retail forecast summary")
     dates = f"{summary['test_start']} to {summary['test_end']} (week starts)"
     cohort = f"{summary['training_skus']:,} modeled SKUs"
     if summary.get("clean_skus") is not None:

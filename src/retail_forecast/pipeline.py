@@ -25,8 +25,7 @@ from .data import (
 )
 from .forecast import NOMINAL_COVERAGE, run_forecast
 from .inventory import PLANNING_POLICIES, SERVICE_QUANTILES, run_inventory
-from .publish import publish_run
-from .report import write_report
+from .publish import REPORT_FILENAME, publish_run
 from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive
 
 
@@ -269,6 +268,7 @@ def _make_payload(prepared, forecast, inventory, plan, stock_audit, run_mode, ti
         "dataset_url": None if custom_sales else "https://doi.org/10.24432/C5CG6D",
         "training_skus": len(prepared.catalog),
         "clean_skus": prepared.audit["clean_merchandise_skus"],
+        "excluded_skus": len(prepared.exclusions),
         "review_skus": int(plan["review_required"].sum()),
         "review_zero_weeks": REVIEW_ZERO_WEEKS,
         "minimum_protection_origins": MIN_PROTECTION_ORIGINS,
@@ -329,6 +329,7 @@ def run_pipeline(
     live_availability_path: Optional[Path] = None,
     activity_dispositions_path: Optional[Path] = None,
     ordering_constraints_path: Optional[Path] = None,
+    include_pdf: bool = False,
 ) -> dict:
     """Create all artifacts before publishing finished files into the output directory."""
     _validate_settings(settings)
@@ -367,7 +368,7 @@ def run_pipeline(
         weekly = read_weekly_sales(weekly_sales_path)
         recent_availability = _recent_availability(weekly, live_availability)
         prepared = prepare_weekly_sales(weekly, **options)
-        source = {"dataset_url": None, "weekly_csv_sha256": weekly.attrs["sha256"]}
+        source = {"dataset_url": None}
         csv_inputs["sales"] = weekly
     else:
         archive = get_archive(cache)
@@ -474,7 +475,10 @@ def run_pipeline(
             _write_json(stage / "run_audit.json", audit)
             _write_json(stage / "snapshot.json", payload)
             write_dashboard(stage / "index.html", payload)
-            write_report(stage / "executive-summary.pdf", payload, prepared.audit)
+            if include_pdf:
+                from .report import write_report
+
+                write_report(stage / REPORT_FILENAME, payload, prepared.audit)
             if window is not None and not window.is_current():
                 raise ValueError("The business review week changed during the build. Rerun with current sales and stock.")
             publish_run(stage, output, run_id=timing["run_id"])
