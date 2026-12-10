@@ -55,7 +55,7 @@ def test_follows_raw_po_lines_for_the_next_booked_receipt(tmp_path, capsys):
     assert [(row["Supplier"], row["Store"], row["Item number"], row["PO number"], row["Expected arrival"],
              row["Open (EA)"], row["Shortage (EA)"], row["Action"]) for row in rows] == [
         ("DEMO-A", "Shop1", "000120", "0000801", "2026-12-27", "12", str(first_gap), "Chase PO"),
-        ("DEMO-Z", "Shop1", "000120", "0000802", "2026-12-21", "1250", str(first_gap), "Chase PO"),
+        ("DEMO-Z", "Shop1", "000120", "0000802", "2026-12-21", "1250", "", "Chase PO"),
         ("", "Shop2", "000120", "", "", "", "7", "No open PO"),
         ("", "Shop3", "000120", "", "", "", "8", "Check PO ledger"),
     ]

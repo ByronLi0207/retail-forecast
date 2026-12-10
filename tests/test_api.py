@@ -306,12 +306,15 @@ def test_invalid_buyer_master_preserves_worksheet(tmp_path, current_time, publis
     master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n" + records, encoding="utf-8")
     output = tmp_path / "worksheet.csv"
     output.write_text("Previous review\n", encoding="utf-8")
+    batch_note = tmp_path / "worksheet.batch.txt"
+    batch_note.write_text("Previous batch\n", encoding="utf-8")
     with pytest.raises(ValueError) as failure:
         write_approval_export(
             current / "snapshot.json", StringIO(), active_output=tmp_path, output=output, item_master=master,
         )
     assert master.name in str(failure.value) and message in str(failure.value)
     assert output.read_text(encoding="utf-8") == "Previous review\n"
+    assert batch_note.read_text(encoding="utf-8") == "Previous batch\n"
 
 
 def test_buyer_worksheet_rechecks_generation_at_publish(tmp_path, current_time, published_build, monkeypatch):
@@ -336,6 +339,7 @@ def test_buyer_worksheet_rechecks_generation_at_publish(tmp_path, current_time, 
             previous / "snapshot.json", StringIO(), active_output=tmp_path, output=output, item_master=master,
         )
     assert not output.exists()
+    assert not (tmp_path / "worksheet.batch.txt").exists()
 
 
 def test_buyer_worksheet_skips_holds_and_preserves_empty_table(tmp_path, current_time, published_build, capsys):
@@ -354,8 +358,29 @@ def test_buyer_worksheet_skips_holds_and_preserves_empty_table(tmp_path, current
         "--active-output", str(tmp_path), "--item-master", str(master), "--output", str(output),
     ])
     assert capsys.readouterr().out.splitlines()[0] == "0 orders ready for buyer review."
-    table = output.read_text(encoding="utf-8-sig").split("\n\n", 1)[1]
-    assert list(csv.DictReader(table.splitlines())) == []
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == [
+            "Supplier", "Store", "Item number", "Units per case", "Suggested cases", "Actual cases", "Notes",
+        ]
+        assert list(reader) == []
+
+
+def test_failed_worksheet_replace_restores_previous_batch_note(tmp_path, current_time, published_build):
+    current, _, _ = published_build
+    master = tmp_path / "items.csv"
+    master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n11111A,0001,0002,SUP-1,1\n", encoding="utf-8")
+    output = tmp_path / "worksheet.csv"
+    output.mkdir()
+    batch_note = tmp_path / "worksheet.batch.txt"
+    batch_note.write_text("Previous batch\n", encoding="utf-8")
+
+    with pytest.raises(OSError):
+        write_approval_export(
+            current / "snapshot.json", StringIO(), active_output=tmp_path, output=output, item_master=master,
+        )
+    assert batch_note.read_text(encoding="utf-8") == "Previous batch\n"
+    assert output.is_dir()
 
 
 def test_generation_superseded_during_csv_staging_preserves_previous_export(tmp_path, current_time, published_build):

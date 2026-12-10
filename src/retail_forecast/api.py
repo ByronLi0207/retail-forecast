@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+from shutil import copy2
 from tempfile import TemporaryDirectory
 from typing import List, Literal, Optional, TextIO
 
@@ -287,6 +288,22 @@ def _write_approval_rows(stream, summary, products):
     )
 
 
+def _replace_worksheet_and_note(staged, output, staged_note, note):
+    # Leave the previous CSV in place if the note cannot be replaced.
+    previous_note = staged_note.with_name("previous-batch.txt")
+    if note.is_symlink() or note.exists():
+        copy2(note, previous_note, follow_symlinks=False)
+    staged_note.replace(note)
+    try:
+        staged.replace(output)
+    except OSError:
+        if previous_note.is_symlink() or previous_note.exists():
+            previous_note.replace(note)
+        else:
+            note.unlink()
+        raise
+
+
 def write_approval_export(
     snapshot_path: Path, stream: TextIO, *, active_output: Path | None = None, output: Path | None = None,
     item_master: Path | None = None,
@@ -338,15 +355,22 @@ def write_approval_export(
     if destination in (source, producer_lock) or ".runs" in destination.parent.parts:
         raise ValueError("Choose an approval export path outside the batch generation.")
     encoding = "utf-8"
+    note = None
     if item_master is not None:
-        from .buyer_worksheet import write_buyer_worksheet
+        from .buyer_worksheet import batch_note_path, write_buyer_batch_note, write_buyer_worksheet
         from .handoff import handoff_format
 
-        if destination == item_master.resolve():
+        master_path = item_master.resolve()
+        if destination == master_path:
             raise ValueError("Choose a buyer worksheet output path separate from the item master.")
         format_name = handoff_format(output)
         if format_name == "csv":
             encoding = "utf-8-sig"
+            note = batch_note_path(output)
+            note_destination = note.resolve()
+            if (note_destination in (destination, source, producer_lock, master_path)
+                    or ".runs" in note_destination.parent.parts):
+                raise ValueError("Choose an output whose batch note is separate from the inputs and batch generation.")
     count = None
     with TemporaryDirectory(prefix=".approval-", dir=output.parent) as stage:
         staged = Path(stage) / "approval.csv"
@@ -355,14 +379,22 @@ def write_approval_export(
             if item_master is None:
                 _write_approval_rows(temporary, summary, products)
             else:
-                count = write_buyer_worksheet(
-                    temporary, format_name, summary, products, item_master, snapshot_path.name,
-                )
+                count = write_buyer_worksheet(temporary, format_name, summary, products, item_master)
             temporary.flush()
             os.fsync(temporary.fileno())
+        if note is not None:
+            staged_note = Path(stage) / "batch.txt"
+            staged_note.touch(mode=0o600)
+            with staged_note.open("w", encoding="utf-8", newline="\n") as temporary:
+                write_buyer_batch_note(temporary, summary)
+                temporary.flush()
+                os.fsync(temporary.fileno())
         with FileLock(producer_lock, timeout=240):
             verify_current()
-            staged.replace(output)
+            if note is None:
+                staged.replace(output)
+            else:
+                _replace_worksheet_and_note(staged, output, staged_note, note)
     return count
 
 

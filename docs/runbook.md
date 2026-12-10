@@ -230,29 +230,9 @@ Use `--activity-dispositions inputs/activity.csv` to record a buyer decision on 
 
 ### Build and export the live plan
 
-Export your [latest sales, dated stock and open receipts](#format-the-input-files) and [verified availability](#run-the-current-weeks-approval-queue) as CSVs at the four `inputs/` paths below. The first command calculates the review Monday in the example's London timezone. Use the same timezone for that calculation and `run --live`.
+Run `examples/prepare_buyer_example.py` as shown below to create the input CSVs in `build-buyer-inputs` and get the current Vancouver review Monday. The example makes 72 weeks of synthetic sales for eight items at three cafes. It also sets stock and availability for the review week and rolls nine open PO lines into eight inbound rows.
 
 ```bash
-REVIEW_MONDAY=$(uv run --locked python -c 'from datetime import datetime, timedelta; from zoneinfo import ZoneInfo; day = datetime.now(ZoneInfo("Europe/London")).date(); print(day - timedelta(days=day.weekday()))')
-uv run --locked retail-forecast run --live --business-timezone Europe/London \
-  --weekly-sales inputs/current-sales.csv --output build-live \
-  --inventory inputs/current-stock.csv --inbound inputs/open-receipts.csv \
-  --receipts-complete-as-of "$REVIEW_MONDAY" --live-availability inputs/current-availability.csv \
-  --planning-method buffered-mean --service-quantile 0.90 --holding-cost 0.08 --shortage-cost 1.50
-
-uv run --locked retail-forecast export-approval --snapshot build-live/snapshot.json \
-  --active-output build-live --output build-live/current-buyer-approval.csv
-```
-
-Run the export just before buyer review. Pass the buyer's current output directory with `--active-output` and use its `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a copied or superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
-
-### Make a buyer worksheet by supplier
-
-Add `--item-master` to the checked export. Supply a UTF-8 CSV with `SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase`. Use the exact batch key in `SKU` and keep your original store, item and supplier codes in the other columns. Each ready SKU needs one row and a case size that matches the batch's ordering constraints. A batch without pack constraints uses one unit per case.
-
-Try it with the [synthetic item master](../examples/buyer_items.csv). The example makes 72 weeks of invented sales for eight items at three cafes. It sets stock and availability for the current Vancouver review week and rolls nine open PO lines into eight inbound rows. All quantities are in eaches (EA), and case sizes are eaches per case.
-
-```sh
 REVIEW_MONDAY=$(uv run --locked python examples/prepare_buyer_example.py build-buyer-inputs)
 uv run --locked retail-forecast run --live --business-timezone America/Vancouver \
   --weekly-sales build-buyer-inputs/sales.csv --inventory build-buyer-inputs/stock.csv \
@@ -260,6 +240,22 @@ uv run --locked retail-forecast run --live --business-timezone America/Vancouver
   --live-availability build-buyer-inputs/availability.csv --sku-lead-times build-buyer-inputs/lead-times.csv \
   --ordering-constraints build-buyer-inputs/packs.csv --planning-method buffered-mean --service-quantile 0.90 \
   --holding-cost 0.08 --shortage-cost 1.50 --output build-buyer
+
+uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json \
+  --active-output build-buyer --output build-buyer/current-buyer-approval.csv
+```
+
+For a retailer batch, use your own [sales, dated stock and open receipts](#format-the-input-files) and [verified availability](#run-the-current-weeks-approval-queue). Set `--receipts-complete-as-of` to the current review Monday in your business timezone. Include lead times and pack rules if you have them.
+
+Run the export just before buyer review. Pass the buyer's current output directory with `--active-output` and use its `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a copied or superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
+
+### Make a buyer worksheet by supplier
+
+Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/snapshot.json` and use the [bundled item master](../examples/buyer_items.csv) for the export. Case sizes are eaches (EA) per case.
+
+For your own batch, pass `--item-master` with a UTF-8 CSV using `SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase`. Use the batch key in `SKU` and your original store, item and supplier codes in the other columns. Each ready SKU needs one row and a case size that matches the batch's ordering constraints. A batch without pack constraints uses one unit per case.
+
+```sh
 uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json \
   --active-output build-buyer --item-master examples/buyer_items.csv --output build-buyer/buyer-worksheet.csv
 ```
@@ -267,9 +263,10 @@ uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.
 ```text
 20 orders ready for buyer review.
 Wrote build-buyer/buyer-worksheet.csv.
+Wrote build-buyer/buyer-worksheet.batch.txt.
 ```
 
-The file starts with batch details. In the December 7, 2026 run, the batch ID was `eba28eecd51840d09c0e7dd80b4d11aa` and approval expired at `2026-12-14T07:00:00Z`. The table starts below those details.
+The worksheet starts with its column headers. Send `buyer-worksheet.batch.txt` with the CSV. It records the batch ID, review week and approval expiration in UTC. The batch ID changes on each new build. Check `run_audit.json` for planning settings.
 
 ```csv
 Supplier,Store,Item number,Units per case,Suggested cases,Actual cases,Notes
@@ -277,11 +274,11 @@ DEMO-PACK,CAFE01,001200,24,5,,
 DEMO-PACK,CAFE01,001201,12,2,,
 ```
 
-In Excel, import the CSV with the store, item and supplier columns set to Text to keep leading zeros. Use the header below the batch details for filtering. Fill in **Actual cases** and **Notes** and confirm supplier minimums before ordering. Keep buyer edits in a separate working file if you plan to export again. Choose a `.md` output path for a Markdown table to paste into a review note. Only ready orders appear in the sheet. Check `purchase_plan.csv` for holds.
+In Excel, import the store, item and supplier columns as Text to keep leading zeros. Fill in **Actual cases** and **Notes** and confirm supplier minimums before ordering. Keep buyer edits in a separate working file if you plan to export again. The same export with a `.md` suffix puts the batch details above the table for review notes. Only ready orders appear in the sheet. Check `purchase_plan.csv` for holds.
 
 ### Find open POs to chase
 
-Use the batch's `lead_time_plan.csv` with the original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. The dates are matched by Monday-starting week and shown as actual expected arrival dates.
+Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. The dates are matched by Monday-starting week and shown as actual expected arrival dates.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_time_plan.csv \
@@ -298,11 +295,11 @@ The list shows the first gap before a new order is due. It links the next booked
 ```csv
 Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
 DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,40,PO00081,2026-12-14,24
-DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,40,PO00082,2026-12-14,24
+DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,,PO00082,2026-12-14,24
 ,CAFE02,001201,No open PO,2026-12-07,12,,,
 ```
 
-Count a shortage once per store and item even when several PO lines could cover it. **Check PO ledger** means the plan and the supplied ledger need to be checked together. To use a Markdown table, give the command a `.md` output path.
+The shortage quantity appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
 
 ### Why a copied snapshot cannot be exported
 

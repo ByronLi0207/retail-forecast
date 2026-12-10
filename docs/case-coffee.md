@@ -26,10 +26,10 @@ PY
 
 ## Run the forecast
 
-Use `examples/coffee-weekly.csv` in place of `coffee-weekly.csv` to skip the download and preparation.
+Run the forecast using the bundled `examples/coffee-weekly.csv`. To use your own prepared copy, use `coffee-weekly.csv` from the steps above.
 
 ```sh
-uv run --locked retail-forecast run --weekly-sales coffee-weekly.csv --output build-coffee --details
+uv run --locked retail-forecast run --weekly-sales examples/coffee-weekly.csv --output build-coffee --details
 awk -F, 'NR==1 || ($1=="AMERICANO" && $4=="gradient_boosting")' build-coffee/forecasts.csv | cut -d, -f1-2,4-7
 awk -F, 'NR==1 || ($2=="all" && ($1=="gradient_boosting" || $1=="trailing_mean"))' build-coffee/metrics.csv | cut -d, -f1-5
 ```

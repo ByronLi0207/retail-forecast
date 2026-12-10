@@ -79,6 +79,10 @@ def main(argv=None):
             order = "order" if count == 1 else "orders"
             print(f"{count} {order} ready for buyer review.")
             print(f"Wrote {arguments.output}.")
+            if arguments.output.suffix.lower() == ".csv":
+                from .buyer_worksheet import batch_note_path
+
+                print(f"Wrote {batch_note_path(arguments.output)}.")
         return
     if arguments.command == "export-po-followup":
         from .po_followup import write_po_followup

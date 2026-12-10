@@ -118,31 +118,34 @@ def test_mixed_leads_flow_through_one_live_batch(mixed_inputs, monkeypatch, tmp_
         encoding="utf-8-sig",
     )
     worksheet = tmp_path / "buyer.csv"
+    batch_note = tmp_path / "buyer.batch.txt"
     arguments = [
         "export-approval", "--snapshot", str(snapshot), "--active-output", str(output),
         "--item-master", str(master), "--output",
     ]
     main([*arguments, str(worksheet)])
     assert capsys.readouterr().out.splitlines() == [
-        "2 orders ready for buyer review.", f"Wrote {worksheet}.",
+        "2 orders ready for buyer review.", f"Wrote {worksheet}.", f"Wrote {batch_note}.",
     ]
     assert worksheet.read_bytes().startswith(b"\xef\xbb\xbf")
-    preamble, table = worksheet.read_text(encoding="utf-8-sig").split("\n\n", 1)
-    metadata = dict(row[:2] for row in csv.reader(StringIO(preamble)))
-    assert metadata["Batch ID"] == b["Batch ID"]
-    assert metadata["Approval expires (UTC)"] == b["Approval expires (UTC)"]
-    assert metadata["Service quantile"] == "90%"
-    # B needs 27 units and A needs 15. Whole cases of 6 give 5 and 3.
-    assert list(csv.reader(StringIO(table))) == [
-        ["Supplier", "Store", "Item number", "Units per case", "Suggested cases", "Actual cases", "Notes"],
-        ["DEMO-A", "W02", "000120", "6", "5", "", ""],
-        ["DEMO-Z", "W01", "000120", "6", "3", "", ""],
+    assert batch_note.read_text(encoding="utf-8").splitlines() == [
+        f"Batch ID: {b['Batch ID']}",
+        "Review week: 2026-12-07",
+        f"Approval expires (UTC): {b['Approval expires (UTC)']}",
     ]
+    # B needs 27 units and A needs 15. Whole cases of 6 give 5 and 3.
+    with worksheet.open(encoding="utf-8-sig", newline="") as stream:
+        assert list(csv.reader(stream)) == [
+            ["Supplier", "Store", "Item number", "Units per case", "Suggested cases", "Actual cases", "Notes"],
+            ["DEMO-A", "W02", "000120", "6", "5", "", ""],
+            ["DEMO-Z", "W01", "000120", "6", "3", "", ""],
+        ]
     markdown = worksheet.with_suffix(".md")
     main([*arguments, str(markdown)])
     rendered = markdown.read_text(encoding="utf-8")
     assert "| DEMO-A | W02 | 000120 | 6 | 5 |  |  |" in rendered
     assert rendered.count(b["Batch ID"]) == 1
+    assert len([line for line in rendered.splitlines() if line.startswith("- ")]) == 3
     assert worksheet.read_text(encoding="utf-8-sig").endswith("DEMO-Z,W01,000120,6,3,,\n")
 
 

@@ -29,7 +29,8 @@ def write_handoff(stream, format_name, metadata, headers, rows) -> None:
             if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
                 value = "'" + value
             writer.writerow((label, value))
-        stream.write("\n")
+        if metadata:
+            stream.write("\n")
         writer.writerow(headers)
         writer.writerows(rows)
         return

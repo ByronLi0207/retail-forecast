@@ -1,6 +1,7 @@
 """Join checked orders to original buying keys and show cases."""
 
-from . import __version__
+from pathlib import Path
+
 from .data import _unit_counts, _validate_csv_column, read_csv_fields
 from .handoff import write_handoff
 
@@ -29,7 +30,24 @@ def _read_item_master(path):
     return frame
 
 
-def write_buyer_worksheet(stream, format_name, summary, products, item_master, snapshot_name) -> int:
+def batch_note_path(worksheet: Path) -> Path:
+    return worksheet.with_suffix(".batch.txt")
+
+
+def _batch_details(summary):
+    return (
+        ("Batch ID", summary.run_id),
+        ("Review week", summary.forecast_week),
+        ("Approval expires (UTC)", summary.approval_expires_at),
+    )
+
+
+def write_buyer_batch_note(stream, summary) -> None:
+    for label, value in _batch_details(summary):
+        stream.write(f"{label}: {value}\n")
+
+
+def write_buyer_worksheet(stream, format_name, summary, products, item_master) -> int:
     master = _read_item_master(item_master)
     checked = {
         sku: product for sku, product in products.items() if product.order_status == "ready_for_approval"
@@ -55,20 +73,7 @@ def write_buyer_worksheet(stream, format_name, summary, products, item_master, s
         cases = product.order_ready_quantity // batch_pack
         rows.append((item.vendorcode, item.storecode, item.itemno, batch_pack, cases, "", ""))
 
-    metadata = (
-        ("Batch ID", summary.run_id),
-        ("Approval expires (UTC)", summary.approval_expires_at),
-        ("Review week", summary.forecast_week),
-        ("Business timezone", summary.business_timezone),
-        ("Quantity units", "EA (each) and supplier cases"),
-        ("Planning method", "Buffered mean" if summary.planning_policy == "buffered_baseline" else "Forecast"),
-        ("Service quantile", f"{summary.service_quantile:.0%}"),
-        ("Review interval (weeks)", summary.review_weeks),
-        ("Lead time (weeks)", "Varies by SKU" if summary.sku_lead_times else summary.lead_weeks),
-        ("Snapshot file", snapshot_name),
-        ("Item master file", item_master.name),
-        ("Export version", __version__),
-    )
+    metadata = _batch_details(summary) if format_name == "markdown" else ()
     rows.sort(key=lambda row: tuple(key.casefold() for key in row[:3]))
     write_handoff(stream, format_name, metadata, WORKSHEET_COLUMNS, rows)
     return len(rows)

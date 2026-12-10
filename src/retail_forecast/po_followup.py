@@ -136,7 +136,14 @@ def write_po_followup(shortages_path: Path, open_pos_path: Path, output: Path) -
             unexplained = next_week or latest_week.get((store, item), "") > first_week
             action = "Check PO ledger" if unexplained else "No open PO"
             unmatched.append(("", store, item, action, first_week, shortage, "", "", ""))
-    rows = sorted(matched) + sorted(unmatched)
+    rows = []
+    shown_shortages = set()
+    for supplier, store, item, action, first_week, shortage, po, date, units in sorted(matched):
+        key = (store, item)
+        quantity = "" if key in shown_shortages else shortage
+        rows.append((supplier, store, item, action, first_week, quantity, po, date, units))
+        shown_shortages.add(key)
+    rows.extend(sorted(unmatched))
     headers = HEADERS
     if rows:
         keep = [i for i, column in enumerate(zip(*rows)) if any(value != "" for value in column)]
@@ -148,7 +155,7 @@ def write_po_followup(shortages_path: Path, open_pos_path: Path, output: Path) -
         *batch,
         ("Units", "Each (EA)"),
         ("Shortages shown", "Before the new order is due, when its date is supplied."),
-        ("Match rule", "Next booked receipt week for the same store and item. Count each shortage once."),
+        ("Match rule", "Next booked receipt week for the same store and item. Show the shortage quantity on the first row."),
         ("Retail forecast version", __version__),
     ]
     write_handoff_file(output, metadata, headers, rows)
