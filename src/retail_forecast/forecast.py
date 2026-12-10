@@ -285,6 +285,7 @@ def run_forecast(
     calibration_weeks: int = 16,
     test_weeks: int = 16,
     lead_weeks: int = 1,
+    lead_weeks_by_sku: dict[str, int] | None = None,
     policy_quantiles: tuple[float, ...] = DEFAULT_POLICY_QUANTILES,
 ) -> ForecastResult:
     """Fit expanding rolling origins, calibrate on settled residuals and score the test period.
@@ -298,6 +299,8 @@ def run_forecast(
     conformal rank. Protection quantiles instead use signed direct-horizon errors,
     whose complete actuals become eligible only once the full horizon has passed.
     Protection calibration weeks count distinct settled origins in that dense panel pool.
+    SKU lead times override the default lead time and add one week for review.
+    Each protection horizon uses residuals from the full panel at that horizon.
     Reported coverage is empirical because panel errors may be serially and
     cross-sectionally dependent.
 
@@ -306,20 +309,24 @@ def run_forecast(
     """
     if calibration_weeks < 1 or test_weeks < 0 or lead_weeks < 0:
         raise ValueError("Calibration weeks must be positive; test and lead weeks must be nonnegative")
-    horizon = lead_weeks + 1
-    if horizon > calibration_weeks:
-        raise ValueError("Calibration weeks must be at least the lead-plus-review horizon")
     columns = [_policy_column(q) for q in policy_quantiles]
     if not columns or len(set(columns)) != len(columns) or not all(0 < q < 1 for q in policy_quantiles):
         raise ValueError("Policy quantiles must be distinct probabilities strictly between 0 and 1")
 
     data, demand = _weekly_panel(panel)
+    skus = demand.columns.to_numpy()
+    lead_overrides = lead_weeks_by_sku or {}
+    protection_weeks_by_sku = {sku: lead_overrides.get(sku, lead_weeks) + 1 for sku in skus}
+    horizons = sorted(set(protection_weeks_by_sku.values()))
+    if horizons[0] < 1:
+        raise ValueError("SKU lead weeks must be nonnegative")
+    if horizons[-1] > calibration_weeks:
+        raise ValueError("Calibration weeks must be at least the lead-plus-review horizon")
     first_test = len(demand) - test_weeks
     start = first_test - calibration_weeks
-    if start < max(8, horizon + 4):
+    if start < max(8, horizons[-1] + 4):
         raise ValueError("More initial training weeks are needed before calibration and test")
     dates = pd.date_range(demand.index[0], periods=len(demand) + 1, freq="W-MON")
-    skus = demand.columns.to_numpy()
     segments = _sku_segments(data, demand.iloc[:start]).to_numpy()
     actual = demand.to_numpy()
     previous = demand.reindex(dates).shift(1)
@@ -327,12 +334,15 @@ def run_forecast(
     scales = previous.rolling(13, min_periods=1).mean().clip(lower=1.0).to_numpy()
     ses = previous.ewm(alpha=0.3, adjust=False).mean().to_numpy()
     design = _forecast_inputs(demand, dates)
+    mase_scale = np.abs(np.diff(actual[:start], axis=0)).mean(axis=0)
+    mase_scale[mase_scale == 0.0] = np.nan
 
     # Each week's feature snapshot uses only information available at that origin.
     origins = range(start, len(demand) + 1)
     points = np.empty((len(origins), len(skus), len(MODELS)))
     points[:, :, -1] = recent_mean[start:]
-    protection_actual = pd.DataFrame(actual[::-1]).rolling(horizon).sum().to_numpy()[::-1]
+    backtests = []
+    current_forecasts = []
     with threadpool_limits(limits=1):
         for position, origin in enumerate(origins):
             points[position, :, 0] = _seasonal(actual, recent_mean, origin, 1)
@@ -344,29 +354,38 @@ def run_forecast(
         totals = np.abs(known[:, :, None] - candidate_points).sum(axis=(0, 1))
         winner_index = int(totals.argmin())
         winner = CANDIDATE_MODELS[winner_index]
-        if horizon == 1:
-            protection = points[:, :, winner_index].copy()
-        elif winner_index == 0:
-            protection = np.stack([
-                _seasonal(actual, recent_mean, origin, horizon) for origin in origins
-            ])
-        elif winner_index == 1:
-            protection = horizon * ses[start:]
-        else:
-            protection = np.stack([
-                _boost(design, protection_actual, origin, horizon) for origin in origins
-            ])
+        for horizon in horizons:
+            protection_actual = pd.DataFrame(actual[::-1]).rolling(horizon).sum().to_numpy()[::-1]
+            if horizon == 1:
+                protection = points[:, :, winner_index].copy()
+            elif winner_index == 0:
+                protection = np.stack([
+                    _seasonal(actual, recent_mean, origin, horizon) for origin in origins
+                ])
+            elif winner_index == 1:
+                protection = horizon * ses[start:]
+            else:
+                protection = np.stack([
+                    _boost(design, protection_actual, origin, horizon) for origin in origins
+                ])
 
-    mase_scale = np.abs(np.diff(actual[:start], axis=0)).mean(axis=0)
-    mase_scale[mase_scale == 0.0] = np.nan
-    protection_points = {
-        winner: protection,
-        TRAILING_MEAN_MODEL: horizon * recent_mean[start:],
-    }
-    backtest, current = _forecast_rows(
-        start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
-        protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
-    )
+            protection_points = {
+                winner: protection,
+                TRAILING_MEAN_MODEL: horizon * recent_mean[start:],
+            }
+            backtest, current = _forecast_rows(
+                start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
+                protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
+            )
+            if len(horizons) > 1:
+                # Keep the cohort for calibration and report only each SKU's own horizon.
+                applicable_skus = [sku for sku in skus if protection_weeks_by_sku[sku] == horizon]
+                backtests.append(backtest.loc[backtest["sku"].isin(applicable_skus)])
+                current_forecasts.append(current.loc[current["sku"].isin(applicable_skus)])
+
+    if len(horizons) > 1:
+        backtest = pd.concat(backtests).sort_index()
+        current = pd.concat(current_forecasts).sort_index()
     total_demand = known.sum()
     benchmark_error = np.abs(known - recent_mean[start:first_test]).sum()
     selection = {
@@ -387,12 +406,16 @@ def run_forecast(
             "mae": float(benchmark_error / known.size),
         },
     }
+    horizon_diagnostics = (
+        {"protection_weeks": horizons[0]} if lead_weeks_by_sku is None
+        else {"protection_weeks_by_sku": protection_weeks_by_sku}
+    )
     diagnostics = {
         "selection": selection,
         "nominal_coverage": NOMINAL_COVERAGE,
         "calibration_weeks": calibration_weeks,
         "minimum_segment_residuals": MIN_SEGMENT_RESIDUALS,
-        "protection_weeks": horizon,
+        **horizon_diagnostics,
         "policy_quantiles": list(policy_quantiles),
         "protection_quantile_metrics": _protection_diagnostics(backtest, winner, policy_quantiles),
         "buffered_baseline_quantile_metrics": _protection_diagnostics(

@@ -75,6 +75,31 @@ def test_cumulative_errors_only_enter_pool_after_full_horizon_is_observed():
     assert operational.groupby("week")["protection_actual"].count().tolist() == [3, 3, 0, 0]
 
 
+def test_mixed_leads_score_each_sku_on_its_own_settled_horizon():
+    panel = sample_panel()
+    result = run_forecast(
+        panel, calibration_weeks=10, test_weeks=4,
+        lead_weeks_by_sku={"A": 2, "B": 0, "C": 1},
+    )
+    first_test_week = panel["week"].unique()[-4]
+    benchmark = result.backtest.query("model == 'trailing_mean'")
+    first = benchmark.loc[benchmark["week"].eq(first_test_week)].set_index("sku")
+    assert first.index.tolist() == ["A", "B", "C"]
+    assert first["protection_point"].to_dict() == {"A": 100.5, "B": 4.5, "C": 5.5}
+    assert first["protection_actual"].to_dict() == {"A": 97, "B": 7, "C": 0}
+    assert first["protection_calibration_weeks"].to_dict() == {"A": 8, "B": 10, "C": 9}
+    assert first["protection_calibration_n"].to_dict() == {"A": 24, "B": 30, "C": 27}
+    assert benchmark.groupby("week")["protection_actual"].count().tolist() == [3, 3, 2, 1]
+    assert result.diagnostics["protection_weeks_by_sku"] == {"A": 3, "B": 1, "C": 2}
+    assert "protection_weeks" not in result.diagnostics
+    diagnostics = result.diagnostics["buffered_baseline_quantile_metrics"]
+    assert {row["n"] for row in diagnostics if row["segment"] == "all"} == {9}
+
+    uniform = predict(panel)
+    assert result.diagnostics["selection"] == uniform.diagnostics["selection"]
+    pd.testing.assert_frame_equal(result.metrics, uniform.metrics)
+
+
 def test_seasonal_naive_uses_exact_52_week_lag():
     panel = sample_panel(weeks=66)
     result = predict(panel)

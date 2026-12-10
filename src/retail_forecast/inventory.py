@@ -29,6 +29,7 @@ class InventoryResult:
 class _OpeningReceipts:
     arrivals: np.ndarray
     outstanding: np.ndarray
+    eligible_future_arrivals: np.ndarray
 
 
 def order_quantity(target_stock: int, on_hand: int, on_order: int) -> int:
@@ -73,7 +74,7 @@ def _replay(
     demand: np.ndarray,
     targets: np.ndarray,
     opening: np.ndarray,
-    lead_weeks: int,
+    lead_weeks: np.ndarray,
     holding_cost: float,
     shortage_cost: float,
     fixed: _OpeningReceipts | None = None,
@@ -81,7 +82,8 @@ def _replay(
 ) -> dict[str, int | float | None]:
     on_hand = opening.copy()
     on_order = np.zeros_like(opening)
-    inbound = np.zeros((demand.shape[0] + lead_weeks, demand.shape[1]), dtype=np.int64)
+    inbound = np.zeros((demand.shape[0] + int(lead_weeks.max()), demand.shape[1]), dtype=np.int64)
+    sku_columns = np.arange(demand.shape[1])
     units = int(demand.sum())
     lost_units = stockout_weeks = unit_weeks = ordered_units = 0
     remaining = fixed.outstanding.copy() if fixed is not None else None
@@ -94,10 +96,9 @@ def _replay(
             arrived = fixed.arrivals[week]
             on_hand += arrived
             remaining -= arrived
-            eligible = fixed.arrivals[week + 1:week + lead_weeks + 1].sum(axis=0)
-            position += arrived + eligible
+            position += arrived + fixed.eligible_future_arrivals[week]
         order = np.maximum(target - position, 0)
-        inbound[week + lead_weeks] = order
+        inbound[week + lead_weeks, sku_columns] = order
         on_order += order
         lost = np.maximum(actual - on_hand, 0)
         on_hand = np.maximum(on_hand - actual, 0)
@@ -154,10 +155,15 @@ def _dated_receipts(receipts, weeks, skus, lead_weeks):
     if schedule.duplicated(["sku", "due_week"]).any():
         raise ValueError("Opening receipts must be unique for each SKU and due week")
     outstanding = schedule.groupby("sku")["units"].sum().reindex(skus, fill_value=0).to_numpy(dtype=np.int64)
-    calendar = pd.date_range(weeks[0], periods=len(weeks) + lead_weeks, freq="W-MON")
+    calendar = pd.date_range(weeks[0], periods=len(weeks) + int(lead_weeks.max()), freq="W-MON")
     arrivals = schedule.pivot(index="due_week", columns="sku", values="units")
     arrivals = arrivals.reindex(index=calendar, columns=skus).fillna(0).to_numpy(dtype=np.int64)
-    return _OpeningReceipts(arrivals, outstanding)
+    # Exclude today's arrivals, which the replay already counts as on hand.
+    cumulative = arrivals.cumsum(axis=0)
+    reviews = np.arange(len(weeks))[:, None]
+    closing_weeks = reviews + lead_weeks
+    eligible_future_arrivals = cumulative[closing_weeks, np.arange(len(skus))] - cumulative[:len(weeks)]
+    return _OpeningReceipts(arrivals, outstanding, eligible_future_arrivals)
 
 
 def _cost_sensitivity(
@@ -264,6 +270,7 @@ def run_inventory(
     forecast: ForecastResult,
     *,
     lead_weeks: int = 1,
+    lead_weeks_by_sku: dict[str, int] | None = None,
     service_quantile: float = 0.85,
     holding_cost: float = 0.08,
     shortage_cost: float = 1.50,
@@ -280,6 +287,8 @@ def run_inventory(
     window (supplier lead time plus one week between reviews). The unbuffered
     baseline uses the trailing mean times that window length. Orders arrive
     before demand in the due week. Unfilled units count as lost sales.
+    When supplied, per-SKU lead times must cover every modeled SKU and match
+    the protection horizons used to build the forecast.
     The planning policy controls current recommendations and leaves the replay unchanged.
     Supplier pack sizes and minimums apply to current recommendations.
     Opening inventory overrides the replay's assumed on-hand stock for every SKU.
@@ -295,8 +304,11 @@ def run_inventory(
     if any(not math.isfinite(cost) or cost < 0 for cost in (holding_cost, shortage_cost)):
         raise ValueError("Holding and shortage cost rates must be finite and nonnegative")
     protection_weeks = int(lead_weeks) + 1
-    forecast_horizon = getattr(forecast, "diagnostics", {}).get("protection_weeks")
-    if forecast_horizon is not None and forecast_horizon != protection_weeks:
+    diagnostics = getattr(forecast, "diagnostics", {})
+    forecast_horizon = diagnostics.get("protection_weeks")
+    if lead_weeks_by_sku is None and "protection_weeks_by_sku" in diagnostics:
+        raise ValueError("Supply per-SKU lead times for a forecast with per-SKU protection horizons")
+    if lead_weeks_by_sku is None and forecast_horizon is not None and forecast_horizon != protection_weeks:
         raise ValueError("The forecast protection horizon must equal supplier lead time plus one review week")
 
     replay = forecast.backtest.loc[forecast.backtest["model"].eq(forecast.model)]
@@ -313,6 +325,19 @@ def run_inventory(
     benchmark_observed = buffered.pivot(index="week", columns="sku", values="actual").sort_index()
     if not benchmark_observed.equals(observed):
         raise ValueError("The trailing mean benchmark must match the selected model's replay actuals")
+    if lead_weeks_by_sku is None:
+        replay_lead_weeks = np.full(len(observed.columns), lead_weeks, dtype=np.intp)
+    else:
+        if set(lead_weeks_by_sku) != set(observed.columns) or set(lead_weeks_by_sku) != set(current["sku"]):
+            raise ValueError("Lead times must cover exactly the modeled SKU set")
+        lead_times = [lead_weeks_by_sku[sku] for sku in observed.columns]
+        if any(isinstance(lead, bool) or not isinstance(lead, Integral) or lead < 1 for lead in lead_times):
+            raise ValueError("Per-SKU lead times must be positive whole numbers")
+        lead_weeks_by_sku = dict(zip(observed.columns, map(int, lead_times)))
+        expected_horizons = {sku: lead + 1 for sku, lead in lead_weeks_by_sku.items()}
+        if diagnostics.get("protection_weeks_by_sku") != expected_horizons:
+            raise ValueError("Each forecast protection horizon must equal that SKU's lead time plus one review week")
+        replay_lead_weeks = np.array(lead_times, dtype=np.intp)
     weeks = observed.index
     if not weeks.equals(pd.date_range(weeks[0], weeks[-1], freq="W-MON", name="week")):
         raise ValueError("Replay weeks must be contiguous Mondays")
@@ -330,7 +355,7 @@ def run_inventory(
     prior_mean = weekly_sales.reindex(calendar).rolling(BASELINE_LOOKBACK).mean().shift(1)
     baseline_weekly_mean = prior_mean.reindex(index=weeks, columns=observed.columns)
     baseline_targets = _unit_array(
-        baseline_weekly_mean * protection_weeks, "Baseline four-week sales history", round_up=True
+        baseline_weekly_mean * (replay_lead_weeks + 1), "Baseline four-week sales history", round_up=True
     )
     opening = baseline_targets[0]
     fixed = None
@@ -342,7 +367,7 @@ def run_inventory(
             raise ValueError("Opening inventory must cover exactly the replay SKU set")
         opening = _unit_array(provided.reindex(observed.columns), "Opening inventory")
         if opening_receipts is not None:
-            fixed = _dated_receipts(opening_receipts, weeks, observed.columns, lead_weeks)
+            fixed = _dated_receipts(opening_receipts, weeks, observed.columns, replay_lead_weeks)
     targets_by_policy = {("baseline", None): baseline_targets}
     for policy, history in (("forecast", replay), ("buffered_baseline", buffered)):
         for quantile in SERVICE_QUANTILES:
@@ -353,7 +378,7 @@ def run_inventory(
 
     weekly = {} if capture_weekly else None
     primary = _replay_targets(
-        demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, fixed=fixed, weekly=weekly,
+        demand, targets_by_policy, opening, replay_lead_weeks, holding_cost, shortage_cost, fixed=fixed, weekly=weekly,
     )
     rows = [
         {"policy": policy, "quantile": quantile, **metrics}
@@ -387,7 +412,10 @@ def run_inventory(
         "opening_on_hand_units": int(opening.sum()),
         "opening_on_order_units": int(fixed.outstanding.sum()) if fixed is not None else 0,
         "cost_sensitivity": _cost_sensitivity(
-            demand, targets_by_policy, opening, lead_weeks, holding_cost, shortage_cost, service_quantile, primary, fixed,
+            demand, targets_by_policy, opening, replay_lead_weeks, holding_cost, shortage_cost,
+            service_quantile, primary, fixed,
         ),
     }
+    if lead_weeks_by_sku is not None:
+        settings.update(lead_weeks=None, protection_weeks=None, lead_weeks_by_sku=lead_weeks_by_sku)
     return InventoryResult(policies, recommendations, settings, weekly or {})

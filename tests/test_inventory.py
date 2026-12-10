@@ -29,6 +29,75 @@ def sample_run(history, actual, quantiles, *, forecast_horizon=None, buffered_qu
     return run_inventory(panel, forecast, **options)
 
 
+@pytest.fixture
+def mixed_lead_inputs():
+    weeks = pd.date_range("2011-01-03", periods=9, freq="W-MON")
+    histories = []
+    panels = []
+    for sku, target in (("B", 18), ("A", 12)):
+        panels.append(pd.DataFrame({"sku": sku, "week": weeks[:-1], "units": [4] * 4 + [7, 6, 5, 8]}))
+        for model in ("gradient_boosting", "trailing_mean"):
+            histories.append(pd.DataFrame({
+                "sku": sku, "model": model, "week": weeks[4:], "actual": [7, 6, 5, 8, None],
+                **{f"protection_q{quantile}": target for quantile in (50, 65, 75, 85, 90, 95)},
+            }))
+    forecasts = pd.concat(histories, ignore_index=True)
+    forecast = SimpleNamespace(
+        backtest=forecasts.loc[forecasts["week"].lt(weeks[-1])],
+        current=forecasts.loc[forecasts["week"].eq(weeks[-1])].drop(columns="actual"),
+        model="gradient_boosting",
+        diagnostics={"protection_weeks_by_sku": {"B": 3, "A": 2}},
+    )
+    return pd.concat(panels, ignore_index=True), forecast
+
+
+def test_mixed_lead_replay_uses_each_skus_arrival_and_protection_window(mixed_lead_inputs):
+    opening = pd.DataFrame({"sku": ["A", "B"], "on_hand": [4, 4]})
+    receipts = pd.DataFrame({
+        "sku": ["A", "B", "A", "B"],
+        "due_week": pd.to_datetime(["2011-02-14", "2011-02-14", "2011-02-28", "2011-02-28"]),
+        "units": [5, 5, 100, 100],
+    })
+    result = run_inventory(
+        *mixed_lead_inputs, lead_weeks_by_sku={"B": 2, "A": 1}, opening_inventory=opening,
+        opening_receipts=receipts, capture_weekly=True,
+    )
+    assert result.settings["lead_weeks_by_sku"] == {"A": 1, "B": 2}
+    assert result.settings["opening_on_order_units"] == 210
+    for family in ("forecast", "buffered_baseline"):
+        row = result.policies.query("policy == @family and quantile == 0.85").iloc[0]
+        assert row.ordered_units == 26
+        assert row.ending_on_order_units == 200
+        assert row.ending_on_hand_units == 5
+        assert row.lost_units == 13
+        assert row.holding_unit_weeks == 18
+        weekly = result.weekly[(family, 0.85)]
+        assert [week["unmet_units"] for week in weekly] == [6, 6, 0, 1]
+
+    baseline = result.policies.query("policy == 'baseline'").iloc[0]
+    assert (baseline.lost_units, baseline.holding_unit_weeks, baseline.ordered_units) == (16, 6, 20)
+    sensitivity = {row["scenario"]: row for row in result.settings["cost_sensitivity"]}
+    assert sensitivity["lower_opening_stock"]["forecast_total_cost"] == pytest.approx(24.18)
+    assert sensitivity["higher_opening_stock"]["forecast_total_cost"] == pytest.approx(17.70)
+
+
+def test_mixed_lead_uses_sku_targets_for_recommendations_and_assumed_opening(mixed_lead_inputs):
+    result = run_inventory(*mixed_lead_inputs, lead_weeks_by_sku={"B": 2, "A": 1})
+    assert result.settings["opening_on_hand_units"] == 20
+    assert result.recommendations.set_index("sku")[["target_stock", "order_quantity"]].to_dict("index") == {
+        "A": {"target_stock": 12, "order_quantity": 5},
+        "B": {"target_stock": 18, "order_quantity": 11},
+    }
+
+
+@pytest.mark.parametrize(
+    "lead_times, error", [({"A": 1}, "SKU set"), ({"A": 2, "B": 1}, "protection horizon")],
+)
+def test_mixed_lead_requires_forecast_horizons_for_each_sku(mixed_lead_inputs, lead_times, error):
+    with pytest.raises(ValueError, match=error):
+        run_inventory(*mixed_lead_inputs, lead_weeks_by_sku=lead_times)
+
+
 def test_weekly_replay_uses_same_opening_stock_and_strictly_prior_sales():
     quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 12)
     result = sample_run([4, 4, 4, 4], [7, 9, 2], quantiles)

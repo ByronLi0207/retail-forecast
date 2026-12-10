@@ -46,6 +46,7 @@ Start `run` with `uv run --locked retail-forecast`. For flag rows, add flags tha
 | Use supplier packs and minimums | `--ordering-constraints examples/ordering_constraints.csv --output plan` | [Round orders to supplier packs and minimums](docs/runbook.md#round-orders-to-supplier-packs-and-minimums) |
 | Find shortages before receipts arrive | `--inventory examples/approval_inventory.csv --output build-approval` | [See shortage risk in the approval queue](docs/runbook.md#see-shortage-risk-in-the-approval-queue) |
 | Try a two-week lead time | `--lead-weeks 2` | [Test lead time and cost assumptions](docs/runbook.md#test-lead-time-and-cost-assumptions) |
+| Plan one batch with different SKU lead times | `--sku-lead-times examples/sku_lead_times.csv --output build-mixed-demo` | [Use a different lead time for each SKU](docs/runbook.md#use-a-different-lead-time-for-each-sku) |
 | Exclude SKUs with known stockouts | `--availability inputs/availability.csv` | [Prepare the availability CSV](docs/runbook.md#screen-verified-stockouts) |
 | Build and export this week's approval queue | [Complete live commands](docs/runbook.md#build-and-export-the-live-plan) | [Review dates and availability requirements](docs/runbook.md#run-the-current-weeks-approval-queue) |
 

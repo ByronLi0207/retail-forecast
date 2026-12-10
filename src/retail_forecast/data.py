@@ -93,7 +93,9 @@ def _description(value: str) -> str:
     return " ".join(text.split()).title()[:100]
 
 
-def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataFrame:
+def read_csv_fields(
+    path: Path, fields: tuple[str, ...], label: str, *, optional_fields: tuple[str, ...] = (), preserve_sku: bool = False,
+) -> pd.DataFrame:
     """Read the declared columns and keep physical line locations for validation."""
     content = path.read_bytes()
     location = f"{label} CSV ({path.name})"
@@ -124,6 +126,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
         if not row or (len(row) == 1 and not decoded[start:source.tell()].strip()):
             continue
         if header is None:
+            header_line = line
             header = [name.strip().lower() for name in row]
             for position, name in enumerate(header):
                 if name in header[:position]:
@@ -131,7 +134,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
             for name in fields:
                 if name not in header:
                     raise ValueError(f"{location}, line {line}, column {name!r}: missing required column.")
-            positions = [position for position, name in enumerate(header) if name in fields]
+            positions = [position for position, name in enumerate(header) if name in fields + optional_fields]
             unnamed_positions = [position for position, name in enumerate(header) if not name]
             continue
         if len(row) != len(header):
@@ -161,6 +164,9 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
         "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens for a SKU beginning with a letter or digit.",
     )
     frame["sku"] = codes.str.upper()
+    if preserve_sku:
+        frame["source_sku"] = codes
+        frame.attrs["_csv_header_line"] = header_line
     return frame
 
 
@@ -178,9 +184,18 @@ def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _monday_dates(values: pd.Series) -> pd.Series:
+def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
     text = values.str.strip()
     dates = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
+    if common_dates:
+        dates = dates.where(text.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"))
+        for pattern, date_format in (
+            (r"[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}", "%Y/%m/%d"),
+            (r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}", "%m/%d/%Y"),
+        ):
+            dates = dates.fillna(pd.to_datetime(text.where(text.str.fullmatch(pattern)), format=date_format, errors="coerce"))
+        _validate_csv_column(values, dates.dt.dayofweek.ne(0), "Use a Monday in YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY format.")
+        return dates
     invalid = ~text.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}") | dates.dt.dayofweek.ne(0)
     _validate_csv_column(values, invalid, "Use a Monday in YYYY-MM-DD format.")
     return dates
@@ -196,16 +211,16 @@ def _unit_counts(values: pd.Series) -> pd.Series:
     return text.str.replace(",", "", regex=False).astype("int64")
 
 
-def read_availability(path: Path) -> pd.DataFrame:
+def read_availability(path: Path, *, common_dates: bool = False) -> pd.DataFrame:
     """Read confirmed unavailable SKU-weeks. A row asserts an incomplete sales opportunity."""
     frame = read_csv_fields(path, ("sku", "week"), "Availability")
-    return _finish_csv(frame.assign(week=_monday_dates(frame["week"])).drop_duplicates())
+    return _finish_csv(frame.assign(week=_monday_dates(frame["week"], common_dates=common_dates)).drop_duplicates())
 
 
-def read_weekly_availability(path: Path) -> pd.DataFrame:
+def read_weekly_availability(path: Path, *, common_dates: bool = False) -> pd.DataFrame:
     """Read explicit availability evidence for individual SKU-weeks."""
     frame = read_csv_fields(path, ("sku", "week", "status"), "Weekly availability")
-    frame["week"] = _monday_dates(frame["week"])
+    frame["week"] = _monday_dates(frame["week"], common_dates=common_dates)
     frame["status"] = frame["status"].str.strip().str.lower()
     if not frame["status"].isin(("available", "unavailable")).all():
         raise ValueError("Weekly availability status must be available or unavailable.")
@@ -214,11 +229,11 @@ def read_weekly_availability(path: Path) -> pd.DataFrame:
     return _finish_csv(frame)
 
 
-def read_activity_dispositions(path: Path) -> pd.DataFrame:
+def read_activity_dispositions(path: Path, *, common_dates: bool = False) -> pd.DataFrame:
     """Read the buyer's decision for each zero-sales activity review."""
     fields = ("sku", "as_of", "decision", "reason")
     frame = read_csv_fields(path, fields, "Activity dispositions")
-    frame["as_of"] = _monday_dates(frame["as_of"]).dt.strftime("%Y-%m-%d")
+    frame["as_of"] = _monday_dates(frame["as_of"], common_dates=common_dates).dt.strftime("%Y-%m-%d")
     frame["decision"] = frame["decision"].str.strip().str.lower()
     frame["reason"] = frame["reason"].str.strip()
     if frame["sku"].duplicated().any():
@@ -228,16 +243,16 @@ def read_activity_dispositions(path: Path) -> pd.DataFrame:
     return _finish_csv(frame)
 
 
-def read_inventory(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
+def read_inventory(path: Path, *, retain_locations: bool = False, common_dates: bool = False) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "as_of", "on_hand"), "Inventory")
     _validate_csv_column(frame["sku"], frame["sku"].duplicated(), "Inventory CSV needs unique SKUs.")
-    frame = frame.assign(as_of=_monday_dates(frame["as_of"]), on_hand=_unit_counts(frame["on_hand"]))
+    frame = frame.assign(as_of=_monday_dates(frame["as_of"], common_dates=common_dates), on_hand=_unit_counts(frame["on_hand"]))
     return frame if retain_locations else _finish_csv(frame)
 
 
-def read_inbound(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
+def read_inbound(path: Path, *, retain_locations: bool = False, common_dates: bool = False) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "due_week", "units"), "Inbound")
-    frame = frame.assign(due_week=_monday_dates(frame["due_week"]), units=_unit_counts(frame["units"]))
+    frame = frame.assign(due_week=_monday_dates(frame["due_week"], common_dates=common_dates), units=_unit_counts(frame["units"]))
     _validate_csv_column(
         frame["due_week"], frame.duplicated(["sku", "due_week"]),
         "Inbound CSV needs one row per SKU and due week. Sum receipts due in the same week.",
@@ -257,12 +272,32 @@ def read_ordering_constraints(path: Path, *, retain_locations: bool = False) -> 
     return frame if retain_locations else _finish_csv(frame)
 
 
-def read_weekly_sales(path: Path) -> pd.DataFrame:
+def read_sku_lead_times(path: Path) -> pd.DataFrame:
+    """Read one whole-week lead time and optional source keys per SKU."""
+    frame = read_csv_fields(
+        path, ("sku", "lead_weeks"), "SKU lead times", optional_fields=("storecode", "itemno"), preserve_sku=True,
+    )
+    _validate_csv_column(frame["sku"], frame["sku"].duplicated(), "Use one lead time per SKU.")
+    weeks = frame["lead_weeks"].str.strip()
+    _validate_csv_column(frame["lead_weeks"], ~weeks.str.fullmatch("[1-4]"), "Use a whole lead time from one to four weeks.")
+    frame["lead_weeks"] = weeks.astype("int64")
+    for column in ("storecode", "itemno"):
+        if column in frame:
+            ids = frame[column].str.strip()
+            _validate_csv_column(
+                frame[column], ~ids.str.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,39})?"),
+                "Use an identifier with up to 40 letters, digits, dots, underscores or hyphens, starting with a letter or digit.",
+            )
+            frame[column] = ids
+    return frame
+
+
+def read_weekly_sales(path: Path, *, common_dates: bool = False) -> pd.DataFrame:
     """Read a complete Monday-starting SKU panel, with explicit zero-sale weeks."""
     frame = read_csv_fields(path, ("sku", "week", "units"), "Weekly sales")
     if frame.empty:
         raise ValueError("Weekly sales CSV needs at least one data record.")
-    sales = frame.assign(week=_monday_dates(frame["week"]), units=_unit_counts(frame["units"]))
+    sales = frame.assign(week=_monday_dates(frame["week"], common_dates=common_dates), units=_unit_counts(frame["units"]))
     _validate_csv_column(
         sales["week"], sales.duplicated(["sku", "week"]), "Weekly sales CSV contains a duplicate SKU and week.",
     )

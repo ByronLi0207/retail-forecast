@@ -913,6 +913,9 @@ function renderProduct() {
     resetInventory();
   }
   if (!product) return;
+  if (summary.sku_lead_times) {
+    write("inbound-rule", `Lead time ${format(product.lead_weeks)} wk, protection ${format(product.protection_weeks)} wk. Count receipts due strictly after the ${summary.forecast_week} review and before ${product.protection_end_exclusive}.`);
+  }
   write("product-id", `SKU ${product.sku}`);
   write("product-name", product.description || product.sku);
   write("product-segment", name(product.segment, segmentNames));
@@ -1060,11 +1063,13 @@ if (skus.length) {
   $("approval-export-note").hidden = runMode !== "live";
   $("approval-run-id").hidden = !validLiveRunId || runMode !== "live";
   if (validLiveRunId && runMode === "live") write("approval-run-value", summary.run_id);
-  const protection = summary.lead_weeks + summary.review_weeks;
-  const cutoff = summary.forecast_week && summary.protection_end_exclusive
-    ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`
-    : Number.isFinite(protection) ? `Count only inbound due within ${protection} weeks.` : "Count only eligible inbound.";
-  write("inbound-rule", cutoff);
+  if (!summary.sku_lead_times) {
+    const protection = summary.lead_weeks + summary.review_weeks;
+    const cutoff = summary.forecast_week && summary.protection_end_exclusive
+      ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`
+      : Number.isFinite(protection) ? `Count only inbound due within ${protection} weeks.` : "Count only eligible inbound.";
+    write("inbound-rule", cutoff);
+  }
   search.addEventListener("input", filterCatalog);
   select.addEventListener("change", renderProduct);
   for (const {input} of inventoryFields) {
@@ -1085,7 +1090,8 @@ const period = `Weeks starting ${date(summary.test_start)} through ${date(summar
 if (policies.length) {
   $("policies").hidden = false;
   write("policy-period", period);
-  write("policy-assumptions", `Lead time ${format(summary.lead_weeks)} wk, review every ${format(summary.review_weeks)} wk. Holding ${format(summary.holding_cost, costRate)}/unit-week, shortage ${format(summary.shortage_cost, costRate)}/lost unit.`);
+  const leadTime = summary.sku_lead_times ? "Lead times vary by SKU" : `Lead time ${format(summary.lead_weeks)} wk`;
+  write("policy-assumptions", `${leadTime}, review every ${format(summary.review_weeks)} wk. Holding ${format(summary.holding_cost, costRate)}/unit-week, shortage ${format(summary.shortage_cost, costRate)}/lost unit.`);
   renderPolicies();
 }
 if (metrics.length) {

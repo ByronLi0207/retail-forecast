@@ -32,7 +32,7 @@ class Product(BaseModel):
 class SnapshotMetadata(BaseModel):
     forecast_week: str
     interval_level: float
-    lead_weeks: int
+    lead_weeks: Optional[int]
     review_weeks: int
     service_quantile: float
     planning_policy: str = "forecast"
@@ -43,15 +43,23 @@ class SnapshotMetadata(BaseModel):
     approval_expires_at: Optional[str] = None
     run_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     unreconciled_receipt_count: int = Field(default=0, ge=0)
+    sku_lead_times: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_protection_end(self):
         if self.run_id is not None and self.run_mode != "live":
             raise ValueError("Only a live approval snapshot has a buying run ID.")
-        expected = (date.fromisoformat(self.forecast_week) + timedelta(weeks=self.lead_weeks + self.review_weeks)).isoformat()
-        if self.protection_end_exclusive is not None and self.protection_end_exclusive != expected:
-            raise ValueError("Protection cutoff does not match the snapshot review and lead time.")
-        self.protection_end_exclusive = expected
+        if self.sku_lead_times:
+            if self.lead_weeks is not None or self.protection_end_exclusive is not None:
+                raise ValueError("A mixed-lead snapshot keeps lead times and protection cutoffs on the SKU rows.")
+        else:
+            if self.lead_weeks is None:
+                raise ValueError("Supply the snapshot lead time or record a lead time for each SKU.")
+            horizon = self.lead_weeks + self.review_weeks
+            expected = (date.fromisoformat(self.forecast_week) + timedelta(weeks=horizon)).isoformat()
+            if self.protection_end_exclusive is not None and self.protection_end_exclusive != expected:
+                raise ValueError("Protection cutoff does not match the snapshot review and lead time.")
+            self.protection_end_exclusive = expected
         fields = (self.business_timezone, self.approval_starts_at, self.approval_expires_at)
         if any(field is not None for field in fields):
             if self.run_mode != "live" or not all(fields):
@@ -105,6 +113,8 @@ class Plan(Product):
     lead_weeks: int
     protection_weeks: int
     protection_end_exclusive: str
+    new_order_due_week: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    short_before_new_order_units: Optional[int] = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     service_quantile: float
     reorder_point: int
     target_stock: int
@@ -163,6 +173,21 @@ def _validate_stored_plan(item, fields, *, legacy: bool) -> Plan:
         "saved_receipt_source": item.get("receipt_source", "unverified"),
         "saved_receipt_attested_as_of": item.get("receipt_attested_as_of"),
     }
+    if fields.get("sku_lead_times"):
+        lead = item.get("lead_weeks")
+        if type(lead) is not int or not 1 <= lead <= 4:
+            raise ValueError("Each SKU in a mixed-lead snapshot needs a whole lead time from one to four weeks.")
+        origin = date.fromisoformat(fields["forecast_week"])
+        protection = lead + fields["review_weeks"]
+        expected = {
+            "lead_weeks": lead,
+            "protection_weeks": protection,
+            "protection_end_exclusive": (origin + timedelta(weeks=protection)).isoformat(),
+            "new_order_due_week": (origin + timedelta(weeks=lead)).isoformat(),
+        }
+        if any(item.get(key) != value for key, value in expected.items()):
+            raise ValueError("The SKU protection and arrival dates must match its review and lead time.")
+        record.update(expected)
     if legacy:
         record.update(held_order("unverified_snapshot"))
     plan = Plan.model_validate(record)
@@ -217,7 +242,8 @@ def _read_snapshot(snapshot_path: Path):
     summary = SnapshotMetadata.model_validate(payload["summary"])
     fields = summary.model_dump()
     fields["run_mode"] = summary.run_mode or "historical"
-    fields["protection_weeks"] = summary.lead_weeks + summary.review_weeks
+    if summary.lead_weeks is not None:
+        fields["protection_weeks"] = summary.lead_weeks + summary.review_weeks
     legacy = (
         summary.run_mode is None
         or "approval_expires_at" not in payload["summary"]
@@ -392,6 +418,7 @@ def create_app(snapshot_path: Path) -> FastAPI:
                 qualifying_receipts=[],
                 later_receipts=[],
                 pre_arrival_shortage_weeks=[],
+                short_before_new_order_units=None,
                 **held_order(*result["hold_reasons"], "what_if"),
             )
         return result

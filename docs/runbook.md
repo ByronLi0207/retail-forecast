@@ -58,6 +58,41 @@ uv run --locked retail-forecast run \
 
 Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. `--service-quantile` sets the plan's quantile. `--planning-method buffered-mean` uses calibrated trailing-four-week forecasts for the plan and its SKU endpoints. The default `forecast` method uses the candidate selected on calibration WAPE. Each run evaluates the plain four-week mean and all six quantiles for both methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
 
+## Use a different lead time for each SKU
+
+Pass `--sku-lead-times` with the dated inventory and weekly sales files. Use `sku,lead_weeks` with one row per modeled SKU and a lead time of 1 to 4 whole weeks. Optional `StoreCode` and `ItemNo` columns carry the original store and item keys into the review file. The keys keep their leading zeros. In Excel, import identifier columns as Text to keep the zeros on numeric-only codes.
+
+For a multi-store export, combine the store and item into a unique SKU such as `DEMO01-001200` in every planning input. Sum receipts for the same SKU and due week. The mixed-lead run accepts ISO dates, year/month/day and US month/day/year in input CSVs. Use Monday dates and keep the command's receipt attestation date in ISO format.
+
+Run this example with the bundled synthetic data.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/approval_inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --sku-lead-times examples/sku_lead_times.csv \
+  --planning-method buffered-mean --service-quantile 0.90 --output build-mixed-demo
+```
+
+```text
+Historical run for the week of 2024-12-30.
+2 test orders to review in build-mixed-demo/scenario_queue.csv.
+2 SKUs need a check. See build-mixed-demo/purchase_plan.csv for hold reasons.
+1 SKU may run short before a receipt arrives. See build-mixed-demo/purchase_plan.csv for receipt risk.
+Review per-SKU lead times, shortages and quantities in build-mixed-demo/lead_time_plan.csv.
+Open build-mixed-demo/index.html for the dashboard.
+```
+
+Selected fields from the review CSV
+
+| SKU | Item number | Lead time (weeks) | Protection (weeks) | Protection ends before | Open receipts counted (units) | Short before new order arrives (units) | Suggested order (units) |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| PANTRY-LG | 001200 | 2 | 3 | 2025-01-20 | 95 | 164 | 278 |
+| PANTRY-SM | 001201 | 1 | 2 | 2025-01-13 | 0 | 15 | 60 |
+
+Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own exclusive cutoff. The shortfall before a new order arrives adds projected lost units through the week before the new order is due, using the weekly point forecast and scheduled receipts. The first-shortage columns show the first gap in the full protection period with the saved receipts. Blank stock or shortage cells indicate an unavailable count or projection. Held quantities are indicative.
+
+Share `lead_time_plan.csv` for review or add `--lead-time-plan-format markdown` to get `lead_time_plan.md` in its place. In a live run, both formats carry the batch ID and expiry. Use the [checked approval export](#build-and-export-the-live-plan) for the final approval queue.
+
 ## Read the output files
 
 | File in the output directory | What to check |

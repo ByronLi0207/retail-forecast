@@ -200,8 +200,8 @@ def main(directory: Path) -> None:
     assert sorted(dispositions, key=lambda item: item["sku"]) == sorted(saved_dispositions, key=lambda item: item["sku"])
     purchase_details = plan.set_index("sku")
     review_week = summary["forecast_week"]
-    cutoff = summary["protection_end_exclusive"]
     for item in snapshot["skus"]:
+        cutoff = item.get("protection_end_exclusive", summary["protection_end_exclusive"])
         eligible = item["qualifying_receipts"]
         later = item["later_receipts"]
         assert sum(row["units"] for row in eligible) == item["on_order"]
@@ -244,6 +244,9 @@ def main(directory: Path) -> None:
         response = client.get(url)
         assert response.status_code == 200
         saved = response.json()
+        if summary.get("sku_lead_times"):
+            for field in ("lead_weeks", "protection_weeks", "protection_end_exclusive", "new_order_due_week"):
+                assert saved[field] == sku[field]
         if expire_live:
             sku = {**sku, "order_status": "hold", "hold_reasons": [*sku["hold_reasons"], "stale_snapshot"],
                    "order_ready_quantity": None, "scenario_quantity": None}

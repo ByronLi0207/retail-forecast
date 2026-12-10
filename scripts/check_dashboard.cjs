@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
+const useChrome = process.env.PLAYWRIGHT_CHROME_CHANNEL === "chrome";
+const { chromium } = require(useChrome ? "playwright-core" : "playwright");
 
 const statusLabels = {
   hold: "On hold",
@@ -168,7 +169,18 @@ async function checkDashboard(browser, file) {
     assert.equal(await inputSource.getAttribute("data-source"), selected.inventory_source);
     const cutoff = await page.locator("#inbound-rule").textContent();
     assert.ok(cutoff.includes(snapshot.summary.forecast_week));
-    assert.ok(cutoff.includes(snapshot.summary.protection_end_exclusive));
+    assert.ok(cutoff.includes(selected.protection_end_exclusive ?? snapshot.summary.protection_end_exclusive));
+    if (snapshot.summary.sku_lead_times) {
+      assert.match(await page.locator("#policy-assumptions").textContent(), /Lead times vary by SKU/);
+      const other = snapshot.skus.find(item => item.protection_end_exclusive !== selected.protection_end_exclusive);
+      if (other) {
+        await search.clear();
+        await picker.selectOption(other.sku);
+        assert.match(await page.locator("#inbound-rule").textContent(), new RegExp(other.protection_end_exclusive));
+        await picker.selectOption(sku);
+        assert.equal(await page.locator("#inbound-rule").textContent(), cutoff);
+      }
+    }
 
     const onHand = page.getByRole("textbox", { name: "On hand (units)" });
     const inbound = page.getByRole("textbox", { name: "Inbound (units)" });
@@ -234,7 +246,8 @@ async function checkDashboard(browser, file) {
 }
 
 async function main(files) {
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
+  const browser = await chromium.launch(useChrome
+    ? { channel: "chrome" } : { executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
   try {
     await checkLiveRollover(browser, files[0]);
     for (const file of files) await checkDashboard(browser, file);

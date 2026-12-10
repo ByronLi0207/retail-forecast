@@ -183,7 +183,10 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     if benchmark and comparison_model != planning_model:
         label = MODEL_NAMES.get(comparison_model, comparison_model)
         comparison_note = f" {label} scored {_pct(benchmark['wape'])} WAPE on these weeks."
-    protection = summary["lead_weeks"] + summary["review_weeks"]
+    mixed_leads = summary.get("sku_lead_times")
+    protection_label = (
+        "SKU-specific" if mixed_leads else f"{summary['lead_weeks'] + summary['review_weeks']}-week"
+    )
     public_source = summary.get("dataset_url") == "https://doi.org/10.24432/C5CG6D" or (
         "dataset_url" not in summary and summary["dataset"] in {"Online Retail II", "UCI Online Retail II"}
     )
@@ -227,7 +230,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         pdf,
         570,
         f"At matched Q{100 * quantile:g}, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} "
-        f"{_policy_name(chosen)} is configured for the {protection}-week purchase plan.",
+        f"{_policy_name(chosen)} is configured for the {protection_label} purchase plan.",
     )
 
     _line(pdf, LEFT, 518, "Matched policy replay", 12, bold=True)
@@ -311,7 +314,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     if policy_coverage:
         _paragraph(
             pdf, 433,
-            f"The configured {protection}-week {_policy_name(chosen)} target covered "
+            f"The configured {protection_label} {_policy_name(chosen)} target covered "
             f"{_pct(policy_coverage['coverage'])} of {policy_coverage['n']:,} settled held-out outcomes. "
             "This diagnostic measures cumulative sales relative to the target.",
         )
@@ -328,8 +331,10 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     review_date = summary.get("forecast_week")
     receipt_rule = (
         f"Count receipts due strictly after the {review_date} review and before {cutoff}."
-        if review_date and cutoff else f"Count only eligible receipts in the {protection}-week protection window."
+        if review_date and cutoff else f"Count only eligible receipts in the {protection_label} protection window."
     )
+    if mixed_leads:
+        receipt_rule = f"Count receipts due after the {review_date} review and before each SKU's protection cutoff."
     availability_note = (
         "Availability screening used the full calendar retrospectively."
         if audit.get("availability_screen") == "retrospective_full_calendar"
