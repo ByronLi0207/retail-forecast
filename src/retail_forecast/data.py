@@ -94,7 +94,8 @@ def _description(value: str) -> str:
 
 
 def read_csv_fields(
-    path: Path, fields: tuple[str, ...], label: str, *, optional_fields: tuple[str, ...] = (), preserve_sku: bool = False,
+    path: Path, fields: tuple[str, ...], label: str, *, optional_fields: tuple[str, ...] = (),
+    preserve_sku: bool = False, compact_headers: bool = False,
 ) -> pd.DataFrame:
     """Read the declared columns and keep physical line locations for validation."""
     content = path.read_bytes()
@@ -128,6 +129,8 @@ def read_csv_fields(
         if header is None:
             header_line = line
             header = [name.strip().lower() for name in row]
+            if compact_headers:
+                header = ["".join(name.split()) for name in header]
             for position, name in enumerate(header):
                 if name in header[:position]:
                     raise ValueError(f"{location}, line {line}, column {name!r}: duplicate header.")
@@ -157,16 +160,19 @@ def read_csv_fields(
 
     frame = pd.DataFrame(rows, columns=[header[position] for position in positions], dtype="string")
     # Pandas copies attrs during column operations. Keep the line numbers in an array-backed index.
-    frame.attrs.update(sha256=sha256(content).hexdigest(), _csv_context=(location, pd.Index(lines, dtype="int64")))
-    codes = frame["sku"].str.strip()
-    _validate_csv_column(
-        frame["sku"], ~codes.str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"),
-        "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens for a SKU beginning with a letter or digit.",
+    frame.attrs.update(
+        sha256=sha256(content).hexdigest(), _csv_context=(location, pd.Index(lines, dtype="int64")),
+        _csv_header_line=header_line,
     )
-    frame["sku"] = codes.str.upper()
-    if preserve_sku:
-        frame["source_sku"] = codes
-        frame.attrs["_csv_header_line"] = header_line
+    if "sku" in frame:
+        codes = frame["sku"].str.strip()
+        _validate_csv_column(
+            frame["sku"], ~codes.str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"),
+            "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens for a SKU beginning with a letter or digit.",
+        )
+        frame["sku"] = codes.str.upper()
+        if preserve_sku:
+            frame["source_sku"] = codes
     return frame
 
 
@@ -181,10 +187,11 @@ def _validate_csv_column(values: pd.Series, invalid: pd.Series, problem: str) ->
 
 def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
     frame.attrs.pop("_csv_context")
+    frame.attrs.pop("_csv_header_line")
     return frame
 
 
-def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
+def _calendar_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
     text = values.str.strip()
     dates = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
     if common_dates:
@@ -194,10 +201,18 @@ def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series
             (r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}", "%m/%d/%Y"),
         ):
             dates = dates.fillna(pd.to_datetime(text.where(text.str.fullmatch(pattern)), format=date_format, errors="coerce"))
-        _validate_csv_column(values, dates.dt.dayofweek.ne(0), "Use a Monday in YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY format.")
-        return dates
-    invalid = ~text.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}") | dates.dt.dayofweek.ne(0)
-    _validate_csv_column(values, invalid, "Use a Monday in YYYY-MM-DD format.")
+    return dates
+
+
+def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
+    dates = _calendar_dates(values, common_dates=common_dates)
+    invalid = dates.dt.dayofweek.ne(0)
+    if common_dates:
+        hint = "Use a Monday in YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY format."
+    else:
+        hint = "Use a Monday in YYYY-MM-DD format."
+        invalid |= ~values.str.strip().str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    _validate_csv_column(values, invalid, hint)
     return dates
 
 

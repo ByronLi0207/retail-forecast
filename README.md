@@ -49,6 +49,7 @@ Start `run` with `uv run --locked retail-forecast`. For flag rows, add flags tha
 | Plan one batch with different SKU lead times | `--inventory examples/approval_inventory.csv --sku-lead-times examples/sku_lead_times.csv --output build-mixed-demo` | [Use a different lead time for each SKU](docs/runbook.md#use-a-different-lead-time-for-each-sku) |
 | Exclude SKUs with known stockouts | `run --weekly-sales examples/weekly_sales.csv --availability inputs/availability.csv --output build-screened` | [Create the availability CSV first](docs/runbook.md#screen-verified-stockouts) |
 | Build and export this week's approval queue | [Complete live commands](docs/runbook.md#build-and-export-the-live-plan) | [Review dates and availability requirements](docs/runbook.md#run-the-current-weeks-approval-queue) |
+| Make a buyer worksheet by supplier | `uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json --active-output build-buyer --item-master examples/buyer_items.csv --output build-buyer/buyer-worksheet.csv` | [Build the sample batch first](docs/runbook.md#make-a-buyer-worksheet-by-supplier) |
 
 See how to [serve and check the local API](docs/runbook.md#serve-the-buying-snapshot). See also the [public dashboard and benchmark results](docs/details.md) and the [forecast and replay methodology](METHODOLOGY.md).
 

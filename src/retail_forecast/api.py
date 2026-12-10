@@ -289,8 +289,11 @@ def _write_approval_rows(stream, summary, products):
 
 def write_approval_export(
     snapshot_path: Path, stream: TextIO, *, active_output: Path | None = None, output: Path | None = None,
-) -> None:
-    """Validate a live generation and optionally replace an export file atomically."""
+    item_master: Path | None = None,
+) -> int | None:
+    """Validate a live generation and optionally publish a buyer worksheet."""
+    if item_master is not None and output is None:
+        raise ValueError("Pass --output with a .csv or .md file for the buyer worksheet.")
     source = snapshot_path.resolve(strict=True)
     if source.name != "snapshot.json" or source.parent.parent.name != ".runs":
         raise ValueError("Use the current build's snapshot.json. A standalone copy cannot be checked.")
@@ -334,16 +337,33 @@ def write_approval_export(
     destination = output.resolve()
     if destination in (source, producer_lock) or ".runs" in destination.parent.parts:
         raise ValueError("Choose an approval export path outside the batch generation.")
+    encoding = "utf-8"
+    if item_master is not None:
+        from .buyer_worksheet import write_buyer_worksheet
+        from .handoff import handoff_format
+
+        if destination == item_master.resolve():
+            raise ValueError("Choose a buyer worksheet output path separate from the item master.")
+        format_name = handoff_format(output)
+        if format_name == "csv":
+            encoding = "utf-8-sig"
+    count = None
     with TemporaryDirectory(prefix=".approval-", dir=output.parent) as stage:
         staged = Path(stage) / "approval.csv"
         staged.touch(mode=0o600)
-        with staged.open("w", encoding="utf-8", newline="") as temporary:
-            _write_approval_rows(temporary, summary, products)
+        with staged.open("w", encoding=encoding, newline="") as temporary:
+            if item_master is None:
+                _write_approval_rows(temporary, summary, products)
+            else:
+                count = write_buyer_worksheet(
+                    temporary, format_name, summary, products, item_master, snapshot_path.name,
+                )
             temporary.flush()
             os.fsync(temporary.fileno())
         with FileLock(producer_lock, timeout=240):
             verify_current()
             staged.replace(output)
+    return count
 
 
 def create_app(snapshot_path: Path) -> FastAPI:

@@ -110,6 +110,41 @@ def test_mixed_leads_flow_through_one_live_batch(mixed_inputs, monkeypatch, tmp_
     assert audit["order_review"]["approval_expires_at"] == b["Approval expires (UTC)"]
     assert audit["stock_inputs"]["protection_end_exclusive_by_sku"]["W02-000120"] == "2026-12-28"
 
+    master = tmp_path / "items.csv"
+    master.write_text(
+        " SKU ,Store Code , ITEMNO, VendorCode, Units Per Case\n"
+        'w01-000120,W01,000120,DEMO-Z,6\n\nW02-000120,W02,000120,DEMO-A,6\n'
+        'unused,001,000001,DEMO-A,"1,250"\n',
+        encoding="utf-8-sig",
+    )
+    worksheet = tmp_path / "buyer.csv"
+    arguments = [
+        "export-approval", "--snapshot", str(snapshot), "--active-output", str(output),
+        "--item-master", str(master), "--output",
+    ]
+    main([*arguments, str(worksheet)])
+    assert capsys.readouterr().out.splitlines() == [
+        "2 orders ready for buyer review.", f"Wrote {worksheet}.",
+    ]
+    assert worksheet.read_bytes().startswith(b"\xef\xbb\xbf")
+    preamble, table = worksheet.read_text(encoding="utf-8-sig").split("\n\n", 1)
+    metadata = dict(row[:2] for row in csv.reader(StringIO(preamble)))
+    assert metadata["Batch ID"] == b["Batch ID"]
+    assert metadata["Approval expires (UTC)"] == b["Approval expires (UTC)"]
+    assert metadata["Service quantile"] == "90%"
+    # B needs 27 units and A needs 15. Whole cases of 6 give 5 and 3.
+    assert list(csv.reader(StringIO(table))) == [
+        ["Supplier", "Store", "Item number", "Units per case", "Suggested cases", "Actual cases", "Notes"],
+        ["DEMO-A", "W02", "000120", "6", "5", "", ""],
+        ["DEMO-Z", "W01", "000120", "6", "3", "", ""],
+    ]
+    markdown = worksheet.with_suffix(".md")
+    main([*arguments, str(markdown)])
+    rendered = markdown.read_text(encoding="utf-8")
+    assert "| DEMO-A | W02 | 000120 | 6 | 5 |  |  |" in rendered
+    assert rendered.count(b["Batch ID"]) == 1
+    assert worksheet.read_text(encoding="utf-8-sig").endswith("DEMO-Z,W01,000120,6,3,,\n")
+
 
 def test_pre_order_shortage_adds_losses_across_weeks_and_counts_open_receipts(mixed_inputs):
     args, output, leads, _, _ = mixed_inputs

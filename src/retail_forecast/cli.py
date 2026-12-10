@@ -40,12 +40,19 @@ def main(argv=None):
     run.add_argument("--live-availability", type=Path, help="Weekly live availability evidence CSV (sku,week,status).")
     run.add_argument("--activity-dispositions", type=Path,
                      help="Dated buying decisions for live activity holds (sku,as_of,decision,reason).")
-    export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV.")
+    export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV or buyer worksheet.")
     export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"),
                         help="The current build's snapshot.json.")
     export.add_argument("--active-output", type=Path,
                         help="Output directory used for the active live build. Required for approvals.")
-    export.add_argument("--output", type=Path, help="Atomically replace this CSV on success. Defaults to standard output.")
+    export.add_argument("--item-master", type=Path,
+                        help="Write a buyer worksheet using SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase.")
+    export.add_argument("--output", type=Path,
+                        help="Replace this file on success. Defaults to stdout without --item-master.")
+    followup = commands.add_parser("export-po-followup", help="List the open POs to chase for projected shortages.")
+    followup.add_argument("--shortages", type=Path, required=True, help="The batch's lead_time_plan.csv.")
+    followup.add_argument("--open-pos", type=Path, required=True, help="The original open PO ledger CSV.")
+    followup.add_argument("--output", type=Path, required=True, help="Write a .csv or .md follow-up list.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
     serve.add_argument("--host", default="127.0.0.1")
@@ -62,11 +69,28 @@ def main(argv=None):
         from .api import write_approval_export
 
         try:
-            write_approval_export(
+            count = write_approval_export(
                 arguments.snapshot, sys.stdout, active_output=arguments.active_output, output=arguments.output,
+                item_master=arguments.item_master,
             )
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Approval export failed: {exc}\n")
+        if count is not None:
+            order = "order" if count == 1 else "orders"
+            print(f"{count} {order} ready for buyer review.")
+            print(f"Wrote {arguments.output}.")
+        return
+    if arguments.command == "export-po-followup":
+        from .po_followup import write_po_followup
+
+        try:
+            matched, unmatched = write_po_followup(arguments.shortages, arguments.open_pos, arguments.output)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"PO follow-up export failed: {exc}\n")
+        po = "PO line" if matched == 1 else "PO lines"
+        gap = "shortage" if unmatched == 1 else "shortages"
+        print(f"{matched} {po} to chase. {unmatched} {gap} without a matching PO.")
+        print(f"Wrote {arguments.output}.")
         return
     if arguments.live:
         fields = ("planning_method", "service_quantile", "holding_cost", "shortage_cost", "business_timezone")

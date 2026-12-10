@@ -293,6 +293,71 @@ def test_export_cannot_replace_the_producer_lock(tmp_path, current_time, publish
     assert not lock.exists()
 
 
+@pytest.mark.parametrize(("records", "message"), [
+    ("OTHER,0001,0002,SUP-1,1\n", "line 1, column 'sku': Add a row for 11111A"),
+    ("11111A,0001,0002,SUP-1,2\n", "line 2, column 'unitspercase': Batch used 1"),
+    ("11111A,0001,0002,,1\n", "line 2, column 'vendorcode'"),
+    ("11111A,0001,0002,SUP-1,1\n\n11111a,0002,0002,SUP-1,1\n", "line 4, column 'sku'"),
+    ("11111A,0001,0002,SUP-1,1\nOTHER,0001,0002,SUP-1,1\n", "line 3, column 'itemno'"),
+])
+def test_invalid_buyer_master_preserves_worksheet(tmp_path, current_time, published_build, records, message):
+    current, _, _ = published_build
+    master = tmp_path / "items.csv"
+    master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n" + records, encoding="utf-8")
+    output = tmp_path / "worksheet.csv"
+    output.write_text("Previous review\n", encoding="utf-8")
+    with pytest.raises(ValueError) as failure:
+        write_approval_export(
+            current / "snapshot.json", StringIO(), active_output=tmp_path, output=output, item_master=master,
+        )
+    assert master.name in str(failure.value) and message in str(failure.value)
+    assert output.read_text(encoding="utf-8") == "Previous review\n"
+
+
+def test_buyer_worksheet_rechecks_generation_at_publish(tmp_path, current_time, published_build, monkeypatch):
+    from retail_forecast import buyer_worksheet
+
+    current, previous, active = published_build
+    master = tmp_path / "items.csv"
+    master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n11111A,0001,0002,SUP-1,1\n", encoding="utf-8")
+    output = tmp_path / "worksheet.csv"
+    write = buyer_worksheet.write_buyer_worksheet
+
+    def write_then_publish(*args):
+        result = write(*args)
+        replacement = tmp_path / ".next"
+        replacement.symlink_to(active.relative_to(tmp_path))
+        replacement.replace(current)
+        return result
+
+    monkeypatch.setattr(buyer_worksheet, "write_buyer_worksheet", write_then_publish)
+    with pytest.raises(ValueError, match="superseded"):
+        write_approval_export(
+            previous / "snapshot.json", StringIO(), active_output=tmp_path, output=output, item_master=master,
+        )
+    assert not output.exists()
+
+
+def test_buyer_worksheet_skips_holds_and_preserves_empty_table(tmp_path, current_time, published_build, capsys):
+    current, previous, _ = published_build
+    payload = _live_payload()
+    payload["skus"][0].update(
+        verified_available_weeks=3, order_status="hold", order_ready_quantity=None,
+        hold_reasons=["unverified_availability"],
+    )
+    (previous / "snapshot.json").write_text(json.dumps(payload), encoding="utf-8")
+    master = tmp_path / "items.csv"
+    master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n", encoding="utf-8")
+    output = tmp_path / "worksheet.csv"
+    main([
+        "export-approval", "--snapshot", str(current / "snapshot.json"),
+        "--active-output", str(tmp_path), "--item-master", str(master), "--output", str(output),
+    ])
+    assert capsys.readouterr().out.splitlines()[0] == "0 orders ready for buyer review."
+    table = output.read_text(encoding="utf-8-sig").split("\n\n", 1)[1]
+    assert list(csv.DictReader(table.splitlines())) == []
+
+
 def test_generation_superseded_during_csv_staging_preserves_previous_export(tmp_path, current_time, published_build):
     current, _, active = published_build
     output = tmp_path / "buyer-approval.csv"
