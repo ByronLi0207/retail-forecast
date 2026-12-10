@@ -451,7 +451,6 @@ footer { border-top: 1px solid var(--line); }
             <p id="pre-arrival-shortage" class="hold-reasons" role="status" hidden></p>
             <dl class="order-targets">
               <div><dt>Target stock</dt><dd id="target-stock"></dd></div>
-              <div><dt>Snapshot eligible</dt><dd id="order-ready-quantity"></dd></div>
               <div id="scenario-quantity-group" hidden><dt>Scenario only</dt><dd id="scenario-quantity"></dd></div>
             </dl>
             <p id="approval-export-note" class="order-note" hidden>
@@ -885,7 +884,6 @@ function updateOrder() {
   const scenario = state === "scenario_ready";
   $("scenario-quantity-group").hidden = !scenario;
   write("scenario-quantity", format(scenario ? product.scenario_quantity : null, integer));
-  write("order-ready-quantity", format(state === "ready_for_approval" ? product.order_ready_quantity : null, integer));
   write("order-quantity", format(valid ? order : null, integer));
   $("order-units").hidden = !valid;
   write("inventory-error", errors.join(" "));

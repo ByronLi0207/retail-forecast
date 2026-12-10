@@ -419,6 +419,48 @@ def test_dated_receipts_flag_projected_shortage_even_with_no_order_needed(tmp_pa
     assert item["pre_arrival_shortage_weeks"] == ["2024-12-30"]
 
 
+@pytest.mark.parametrize("mode", ["historical", "live"])
+def test_cli_reports_pre_arrival_shortage_when_no_order_is_needed(tmp_path, monkeypatch, capsys, mode):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    inbound = tmp_path / "inbound.csv"
+    inbound.write_text("sku,due_week,units\nPANTRY-LG,2025-01-06,500\nPANTRY-LG,2025-01-13,90\n")
+    output = tmp_path / "build"
+    args = [
+        "run", "--weekly-sales", str(examples / "weekly_sales.csv"),
+        "--inventory", str(examples / "inventory.csv"), "--inbound", str(inbound),
+        "--receipts-complete-as-of", "2024-12-30", "--output", str(output),
+        "--planning-method", "buffered-mean", "--service-quantile", "0.90",
+    ]
+    queue = output / "scenario_queue.csv"
+    if mode == "live":
+        monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2024, 12, 30, 12, tzinfo=UTC))
+        availability = tmp_path / "availability.csv"
+        availability.write_text(
+            "sku,week,status\n" + "".join(f"PANTRY-LG,2024-12-{day:02d},available\n" for day in (2, 9, 16, 23))
+        )
+        args += [
+            "--live", "--business-timezone", "UTC", "--live-availability", str(availability),
+            "--holding-cost", "0.08", "--shortage-cost", "1.50",
+        ]
+        queue = output / "order_ready.csv"
+
+    main(args)
+
+    plan = output / "purchase_plan.csv"
+    with plan.open(newline="") as stream:
+        row = next(row for row in csv.DictReader(stream) if row["sku"] == "PANTRY-LG")
+    assert row["order_quantity"] == "0" and row["order_status"] == "no_order"
+    assert tuple(row[column] for column in RISK_COLUMNS) == (
+        "2024-12-30", "2025-01-06", "79", "shortage_before_receipt",
+    )
+    with queue.open(newline="") as stream:
+        assert list(csv.DictReader(stream)) == []
+    assert (
+        f"1 SKU may run short before a receipt arrives. See {plan} for receipt risk."
+        in capsys.readouterr().out.splitlines()
+    )
+
+
 def test_approval_example_uses_weekly_forecast_gap_and_next_dated_receipt(tmp_path):
     examples = Path(__file__).resolve().parents[1] / "examples"
     output = tmp_path / "build"

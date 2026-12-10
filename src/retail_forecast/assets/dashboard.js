@@ -335,7 +335,6 @@ function updateOrder() {
   const scenario = state === "scenario_ready";
   $("scenario-quantity-group").hidden = !scenario;
   write("scenario-quantity", format(scenario ? product.scenario_quantity : null, integer));
-  write("order-ready-quantity", format(state === "ready_for_approval" ? product.order_ready_quantity : null, integer));
   write("order-quantity", format(valid ? order : null, integer));
   $("order-units").hidden = !valid;
   write("inventory-error", errors.join(" "));

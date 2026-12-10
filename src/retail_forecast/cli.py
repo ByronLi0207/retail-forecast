@@ -116,6 +116,11 @@ def main(argv=None):
     if held:
         subject = "SKU needs" if held == 1 else "SKUs need"
         print(f"{held} {subject} a check. See {output / 'purchase_plan.csv'} for hold reasons.")
+    pre_arrival_risks = summary["pre_arrival_risk_skus"]
+    if pre_arrival_risks:
+        label = "SKU" if pre_arrival_risks == 1 else "SKUs"
+        print(f"{pre_arrival_risks} {label} may run short before a receipt arrives. "
+              f"See {output / 'purchase_plan.csv'} for receipt risk.")
     receipts = summary["unreconciled_receipt_count"]
     if live and receipts:
         label = "receipt" if receipts == 1 else "receipts"

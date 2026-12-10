@@ -26,12 +26,11 @@ uv run --locked retail-forecast run \
   --planning-method buffered-mean --service-quantile 0.90
 cat build-pilot/scenario_queue.csv
 uv run --locked pytest -q
-uv run --locked retail-forecast serve --snapshot build-pilot/snapshot.json --port 8001
-# In another terminal:
-curl -fsS http://127.0.0.1:8001/v1/skus/PANTRY-LG
 ```
 
-The receipt date is the operator's attestation that the ledger includes all open receipts at that review. To attest that there were none, use `--no-open-receipts` and the same date flag. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](runbook.md) covers the checked export and how to reconcile the input files.
+See the [sample API commands](runbook.md#serve-the-buying-snapshot).
+
+The receipt date is the operator's attestation that the ledger includes all open receipts at that review. For zero open receipts, replace `--inbound examples/inbound.csv` with `--no-open-receipts` and keep `--receipts-complete-as-of 2024-12-30`. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](runbook.md) covers the checked export and how to reconcile the input files.
 
 ## Results from the public data run
 

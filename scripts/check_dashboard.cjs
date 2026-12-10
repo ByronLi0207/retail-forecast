@@ -47,11 +47,13 @@ async function checkLiveRollover(browser, file) {
     await page.clock.install({ time: new Date("2026-12-07T04:59:00Z") });
     await render();
     const status = page.locator("#order-status");
-    const quantity = page.locator("#order-ready-quantity");
+    const quantity = page.locator("#order-quantity");
     const reasons = page.locator("#hold-reasons");
     assert.equal(await status.getAttribute("data-status"), "ready_for_approval");
     assert.equal(await status.textContent(), statusLabels.ready_for_approval);
     assert.equal(await quantity.textContent(), "123");
+    assert.equal(await page.locator(".order-panel").getByText("123", { exact: true }).count(), 1,
+      "The approved quantity is shown once");
     const exportNote = page.locator("#approval-export-note");
     assert.match(await exportNote.textContent(), /retail-forecast export-approval.*latest live snapshot/i);
     assert.match(await exportNote.textContent(), new RegExp(snapshot.summary.run_id));
@@ -77,7 +79,7 @@ async function checkLiveRollover(browser, file) {
 
     await page.clock.fastForward(60_000);
     assert.equal(await status.getAttribute("data-status"), "hold", "Open tab expires without a UI event");
-    assert.equal(await quantity.textContent(), displayQuantity(null));
+    assert.equal(await quantity.textContent(), "123");
     assert.match(await reasons.textContent(), /stale snapshot/i);
     await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
     assert.equal(await status.getAttribute("data-status"), "hold");
@@ -99,7 +101,7 @@ async function checkLiveRollover(browser, file) {
       snapshot.summary[field] = invalid;
       await render();
       assert.equal(await status.getAttribute("data-status"), "hold");
-      assert.equal(await quantity.textContent(), displayQuantity(null));
+      assert.equal(await quantity.textContent(), "123");
       assert.match(await reasons.textContent(), /unverified snapshot/i);
       snapshot.summary[field] = saved;
     }
@@ -150,19 +152,17 @@ async function checkDashboard(browser, file) {
     assert.equal(await page.locator("#reorder-point").count(), 0);
     assert.equal(await page.locator("#target-stock").textContent(), displayQuantity(selected.target_stock));
     const order = page.locator("#order-quantity");
-    const ready = page.locator("#order-ready-quantity");
     const scenario = page.locator("#scenario-quantity");
     const status = page.locator("#order-status");
     const reasons = page.locator("#hold-reasons");
     const savedSource = page.locator("#inventory-source");
     const inputSource = page.locator("#inventory-input-source");
     const snapshotOrder = await order.textContent();
-    const snapshotReady = await ready.textContent();
     const snapshotScenario = await scenario.textContent();
     const snapshotReasons = await reasons.textContent();
     assert.equal(await status.getAttribute("data-status"), selected.order_status);
     assert.equal(await status.textContent(), statusLabels[selected.order_status]);
-    assert.equal(snapshotReady, displayQuantity(selected.order_ready_quantity));
+    assert.equal(await page.getByText("Snapshot eligible", { exact: true }).count(), 0);
     assert.equal(snapshotScenario, displayQuantity(selected.scenario_quantity));
     assert.equal(await savedSource.getAttribute("data-source"), selected.inventory_source);
     assert.equal(await inputSource.getAttribute("data-source"), selected.inventory_source);
@@ -182,7 +182,6 @@ async function checkDashboard(browser, file) {
     assert.equal(await order.textContent(), displayQuantity(emptyStockOrder));
     assert.equal(await status.getAttribute("data-status"), "hold");
     assert.match(await reasons.textContent(), /what-if inventory/i);
-    assert.equal(await ready.textContent(), displayQuantity(null));
     assert.equal(await scenario.textContent(), displayQuantity(null));
     assert.equal(await savedSource.getAttribute("data-source"), selected.inventory_source);
     assert.equal(await inputSource.getAttribute("data-source"), "scenario");
@@ -200,7 +199,6 @@ async function checkDashboard(browser, file) {
     assert.match(await reasons.textContent(), /what-if inventory/i);
     await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
     assert.equal(await order.textContent(), snapshotOrder);
-    assert.equal(await ready.textContent(), snapshotReady);
     assert.equal(await scenario.textContent(), snapshotScenario);
     assert.equal(await status.getAttribute("data-status"), selected.order_status);
     assert.equal(await reasons.textContent(), snapshotReasons);
@@ -217,7 +215,6 @@ async function checkDashboard(browser, file) {
       assert.equal(await status.getAttribute("data-status"), "no_order");
       assert.equal(await status.textContent(), statusLabels.no_order);
       assert.equal(await order.textContent(), "0");
-      assert.equal(await ready.textContent(), displayQuantity(null));
       assert.equal(await scenario.textContent(), displayQuantity(null));
     }
 
