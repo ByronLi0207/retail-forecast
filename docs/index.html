@@ -863,9 +863,13 @@ function updateOrder() {
     return amount;
   });
   const valid = errors.length === 0;
+  const rawOrder = Math.max(0, product.target_stock - onHand - inbound);
+  const packSize = product.pack_size ?? 1;
+  const minimumOrder = product.minimum_order_quantity ?? 0;
+  const trialOrder = rawOrder > 0 ? Math.ceil(Math.max(rawOrder, minimumOrder) / packSize) * packSize : 0;
   const order = !inventoryIsTrial && Number.isSafeInteger(product.order_quantity)
     ? product.order_quantity
-    : Math.max(0, product.target_stock - onHand - inbound);
+    : trialOrder;
   const unavailableApproval = approvalHold(Date.now());
   const state = inventoryIsTrial || !valid || unavailableApproval ? "hold" : snapshotOrderStatus(product, order);
   const reasons = new Set(Array.isArray(product.hold_reasons) ? product.hold_reasons : []);

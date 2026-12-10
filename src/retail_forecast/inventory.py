@@ -39,6 +39,20 @@ def order_quantity(target_stock: int, on_hand: int, on_order: int) -> int:
     return max(0, int(target_stock) - int(on_hand) - int(on_order))
 
 
+def apply_order_constraints(raw_quantity: int, pack_size: int, minimum_order_quantity: int) -> int:
+    """Round a positive shortfall up to the smallest supplier-accepted quantity."""
+    amounts = (raw_quantity, pack_size, minimum_order_quantity)
+    if any(isinstance(value, bool) or not isinstance(value, Integral) or value < 0 for value in amounts):
+        raise ValueError("Raw order quantity, pack size and minimum order quantity must be nonnegative whole units.")
+    if pack_size == 0:
+        raise ValueError("Pack size must be positive.")
+    raw_quantity, pack_size, minimum_order_quantity = map(int, amounts)
+    if raw_quantity == 0:
+        return 0
+    required = max(raw_quantity, minimum_order_quantity)
+    return ((required + pack_size - 1) // pack_size) * pack_size
+
+
 def _target_column(quantile: float) -> str:
     return f"protection_q{round(100 * quantile)}"
 
@@ -197,6 +211,7 @@ def _recommend(
     prior_mean: pd.DataFrame,
     quantile: float,
     inventory: pd.DataFrame | None,
+    ordering_constraints: pd.DataFrame | None,
 ) -> pd.DataFrame:
     snapshot = current.set_index("sku", verify_integrity=True).sort_index()
     targets = _unit_array(snapshot[_target_column(quantile)], "Current protection targets", round_up=True)
@@ -223,6 +238,17 @@ def _recommend(
             index=False, name=None
         )
     ]
+    if ordering_constraints is not None:
+        constraints = ordering_constraints.set_index("sku", verify_integrity=True)
+        recommendations = recommendations.rename(columns={"order_quantity": "raw_order_quantity"})
+        recommendations["pack_size"] = constraints["pack_size"].reindex(recommendations.index, fill_value=1)
+        recommendations["minimum_order_quantity"] = constraints["minimum_order_quantity"].reindex(
+            recommendations.index, fill_value=0,
+        )
+        fields = ["raw_order_quantity", "pack_size", "minimum_order_quantity"]
+        recommendations["order_quantity"] = [
+            apply_order_constraints(*row) for row in recommendations[fields].itertuples(index=False, name=None)
+        ]
     return recommendations.reset_index()
 
 
@@ -236,6 +262,7 @@ def run_inventory(
     shortage_cost: float = 1.50,
     inventory: pd.DataFrame | None = None,
     planning_policy: str = "forecast",
+    ordering_constraints: pd.DataFrame | None = None,
     opening_inventory: pd.DataFrame | None = None,
     opening_receipts: pd.DataFrame | None = None,
     capture_weekly: bool = False,
@@ -247,6 +274,7 @@ def run_inventory(
     baseline uses the trailing mean times that window length. Orders arrive
     before demand in the due week. Unfilled units count as lost sales.
     The planning policy controls current recommendations and leaves the replay unchanged.
+    Supplier pack sizes and minimums apply to current recommendations.
     Opening inventory overrides the replay's assumed on-hand stock for every SKU.
     Frozen receipts arrive on their scheduled Mondays. Only receipts inside each
     review's protection window reduce new orders before they arrive.
@@ -332,7 +360,7 @@ def run_inventory(
         not np.any((costs <= cost) & (losses <= loss) & ((costs < cost) | (losses < loss)))
         for cost, loss in zip(costs, losses)
     ]
-    recommendations = _recommend(current, prior_mean, service_quantile, inventory)
+    recommendations = _recommend(current, prior_mean, service_quantile, inventory, ordering_constraints)
     settings = {
         "lead_weeks": int(lead_weeks),
         "review_weeks": 1,

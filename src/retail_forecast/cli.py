@@ -21,6 +21,8 @@ def main(argv=None):
     run.add_argument("--holding-cost", type=float, help="GBP per unit held for one week.")
     run.add_argument("--shortage-cost", type=float, help="GBP per unit of simulated unmet sales.")
     run.add_argument("--inventory", type=Path, help="Dated stock CSV with sku,as_of,on_hand columns.")
+    run.add_argument("--ordering-constraints", type=Path,
+                     help="Supplier CSV with sku,pack_size,minimum_order_quantity columns.")
     receipts = run.add_mutually_exclusive_group()
     receipts.add_argument("--inbound", type=Path, help="Complete open receipt CSV with sku,due_week,units columns.")
     receipts.add_argument("--no-open-receipts", action="store_true", help="Confirm the dated stock has zero open receipts.")
@@ -90,6 +92,7 @@ def main(argv=None):
             receipts_complete_as_of=arguments.receipts_complete_as_of,
             live_availability_path=arguments.live_availability,
             activity_dispositions_path=arguments.activity_dispositions,
+            ordering_constraints_path=arguments.ordering_constraints,
         )
     except (ValueError, OSError, URLError) as exc:
         parser.exit(1, f"Forecast run failed: {exc}\n")
@@ -103,6 +106,8 @@ def main(argv=None):
           f"{summary['review_skus']} activity flags, {summary['held_skus']} SKUs held from approval.")
     if summary["unmatched_stock_rows"]:
         print(f"Reconcile {summary['unmatched_stock_rows']} unmatched stock rows in stock_exclusions.csv.")
+    if arguments.ordering_constraints is not None:
+        print("Supplier pack sizes and minimums applied. See raw_order_quantity and order_quantity in purchase_plan.csv.")
     print(f"Forecast week {summary['forecast_week']}. Dashboard and handover available in {arguments.output}.")
 
 

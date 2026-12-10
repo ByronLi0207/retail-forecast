@@ -26,6 +26,28 @@ Forecast week 2024-12-30. Dashboard and handover available in build-pilot.
 
 Open `build-pilot/index.html`. The example files are small and synthetic.
 
+## Supplier ordering constraints
+
+Pass `--ordering-constraints` with a CSV containing `sku,pack_size,minimum_order_quantity`. Both quantities are whole units. Quote comma-grouped numbers such as `"1,200"`. SKUs without a rule use a pack size of 1 and a minimum of 0.
+
+The purchase plan shows the raw shortfall and the smallest pack multiple that covers both the shortfall and the supplier minimum. Zero shortfalls stay at zero. Unused rules are listed in `run_audit.json`. Lead time and the historical replay use the run settings.
+
+```sh
+uv run retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --ordering-constraints examples/ordering_constraints.csv \
+  --planning-method buffered-mean --service-quantile 0.90 --output plan
+cut -d, -f1,7-10 plan/purchase_plan.csv
+```
+
+```text
+sku,raw_order_quantity,pack_size,minimum_order_quantity,order_quantity
+PANTRY-LG,361,24,150,384
+PANTRY-SM,45,12,53,60
+STORAGE-A,15,1,0,15
+STORAGE-B,11,1,0,11
+```
+
 ## Input files
 
 | File | Columns | Meaning |

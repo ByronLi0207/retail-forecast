@@ -20,7 +20,7 @@ from .approval import (
 from .dashboard import write_dashboard
 from .data import (
     prepare_data, prepare_weekly_sales, read_activity_dispositions, read_availability, read_inbound, read_inventory,
-    read_weekly_availability, read_weekly_sales, read_workbook,
+    read_ordering_constraints, read_weekly_availability, read_weekly_sales, read_workbook,
 )
 from .forecast import NOMINAL_COVERAGE, run_forecast
 from .inventory import PLANNING_POLICIES, SERVICE_QUANTILES, run_inventory
@@ -320,6 +320,7 @@ def run_pipeline(
     receipts_complete_as_of: Optional[date] = None,
     live_availability_path: Optional[Path] = None,
     activity_dispositions_path: Optional[Path] = None,
+    ordering_constraints_path: Optional[Path] = None,
 ) -> dict:
     """Create all artifacts before publishing finished files into the output directory."""
     _validate_settings(settings)
@@ -341,9 +342,11 @@ def run_pipeline(
     availability = read_availability(availability_path) if availability_path else None
     live_availability = read_weekly_availability(live_availability_path) if live_availability_path else None
     dispositions = read_activity_dispositions(activity_dispositions_path) if activity_dispositions_path else None
+    constraints = read_ordering_constraints(ordering_constraints_path) if ordering_constraints_path else None
     csv_inputs = {
         "inventory": provided, "inbound": inbound, "availability": availability, "live_availability": live_availability,
         "activity_dispositions": dispositions,
+        "ordering_constraints": constraints,
     }
     recent_availability = {}
     options = {
@@ -396,6 +399,7 @@ def run_pipeline(
                 shortage_cost=settings.shortage_cost,
                 inventory=stock,
                 planning_policy=settings.planning_policy,
+                ordering_constraints=constraints,
             )
             plan = _attach_review(
                 prepared, forecast, inventory, stock, stock_audit, schedules,
@@ -432,6 +436,11 @@ def run_pipeline(
                     "scenario_queue_rows": len(scenario),
                 },
             }
+            if constraints is not None:
+                audit["ordering_constraints"] = {
+                    "adjusted_skus": int(plan["order_quantity"].ne(plan["raw_order_quantity"]).sum()),
+                    "unused_skus": sorted(set(constraints["sku"]) - set(plan["sku"])),
+                }
             if window is not None:
                 audit["order_review"]["buyer_settings"] = {
                     "planning_policy": settings.planning_policy,

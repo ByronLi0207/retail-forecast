@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from . import __version__
 from .approval import APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, approval_window, assess_order, business_zone, held_order
 from .data import MAX_INBOUND_UNITS, MAX_ON_HAND_UNITS
-from .inventory import order_quantity
+from .inventory import apply_order_constraints, order_quantity
 
 
 class Product(BaseModel):
@@ -109,6 +109,11 @@ class Plan(Product):
     on_hand: int
     on_order: int
     order_quantity: int = Field(ge=0)
+    raw_order_quantity: Optional[int] = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
+    pack_size: Optional[int] = Field(default=None, ge=1, strict=True, exclude_if=lambda value: value is None)
+    minimum_order_quantity: Optional[int] = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda value: value is None,
+    )
     inventory_source: str
     saved_inventory_source: str
     saved_inventory_as_of: Optional[str] = None
@@ -154,8 +159,14 @@ def _validate_stored_plan(item, fields, *, legacy: bool) -> Plan:
     if legacy:
         record.update(held_order("unverified_snapshot"))
     plan = Plan.model_validate(record)
+    constraints = (plan.raw_order_quantity, plan.pack_size, plan.minimum_order_quantity)
+    if any(value is not None for value in constraints) and not all(value is not None for value in constraints):
+        raise ValueError("Snapshot supplier constraints require raw quantity, pack size and minimum order quantity.")
     if not legacy:
-        if plan.order_quantity != order_quantity(plan.target_stock, plan.on_hand, plan.on_order):
+        raw_quantity = order_quantity(plan.target_stock, plan.on_hand, plan.on_order)
+        if plan.raw_order_quantity is not None and plan.raw_order_quantity != raw_quantity:
+            raise ValueError("Snapshot raw quantity disagrees with its inventory position.")
+        if plan.order_quantity != apply_order_constraints(raw_quantity, plan.pack_size or 1, plan.minimum_order_quantity or 0):
             raise ValueError("Snapshot indicative quantity disagrees with its inventory position.")
         if plan.receipt_source == "confirmed_zero" and (plan.on_order or plan.inbound_after_protection):
             raise ValueError("Snapshot confirms zero receipts but contains inbound stock.")
@@ -323,10 +334,13 @@ def create_app(snapshot_path: Path) -> FastAPI:
         if window is not None and not window.is_current():
             result.update(held_order(*product.hold_reasons, "stale_snapshot"))
         if on_hand is not None and on_order is not None:
+            raw_quantity = order_quantity(product.target_stock, on_hand, on_order)
+            if product.raw_order_quantity is not None:
+                result["raw_order_quantity"] = raw_quantity
             result.update(
                 on_hand=on_hand,
                 on_order=on_order,
-                order_quantity=order_quantity(product.target_stock, on_hand, on_order),
+                order_quantity=apply_order_constraints(raw_quantity, product.pack_size or 1, product.minimum_order_quantity or 0),
                 inventory_source="scenario",
                 receipt_source="scenario",
                 receipt_attested_as_of=None,
