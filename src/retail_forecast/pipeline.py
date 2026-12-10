@@ -19,6 +19,7 @@ from .approval import (
 )
 from .dashboard import write_dashboard
 from .data import (
+    _finish_csv, _validate_csv_column,
     prepare_data, prepare_weekly_sales, read_activity_dispositions, read_availability, read_inbound, read_inventory,
     read_ordering_constraints, read_weekly_availability, read_weekly_sales, read_workbook,
 )
@@ -93,8 +94,11 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
     schedules = {}
     if stock is None:
         return None, audit, pd.DataFrame(columns=STOCK_EXCLUSION_COLUMNS), schedules
-    if stock["as_of"].ne(origin).any():
-        raise ValueError(f"Inventory as_of dates must match the forecast review week, {origin.date().isoformat()}.")
+    _validate_csv_column(
+        stock["as_of"], stock["as_of"].ne(origin),
+        f"Supply stock measured for the forecast review week, {origin.date().isoformat()}.",
+    )
+    _finish_csv(stock)
     modeled = set(prepared.catalog["sku"])
     reasons = prepared.exclusions.set_index("sku")["reason"]
     excluded = [_unmatched_stock(stock, modeled, reasons, "inventory", "as_of")]
@@ -102,8 +106,12 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
     stock = stock.loc[stock["sku"].isin(modeled)].copy()
     stock = stock.assign(on_order=0, inbound_after_protection=0)
     if inbound is not None:
-        if inbound["due_week"].le(origin).any():
-            raise ValueError("Inbound is due after the forecast review. Reconcile arrivals due on or before that Monday.")
+        _validate_csv_column(
+            inbound["due_week"], inbound["due_week"].le(origin),
+            f"Open receipts must be due after the forecast review on {origin.date().isoformat()}. "
+            "Reconcile arrivals due on or before that Monday.",
+        )
+        _finish_csv(inbound)
         excluded.append(_unmatched_stock(inbound, modeled, reasons, "inbound", "due_week"))
         audit["inbound_rows"] = len(inbound)
         inbound = inbound.loc[inbound["sku"].isin(modeled)]
@@ -337,8 +345,8 @@ def run_pipeline(
         raise ValueError("Supply either an inbound ledger or --no-open-receipts.")
     if receipts_complete_as_of is not None and inbound_path is None and not no_open_receipts:
         raise ValueError("Receipt completeness as-of requires --inbound or --no-open-receipts.")
-    provided = read_inventory(inventory_path) if inventory_path else None
-    inbound = read_inbound(inbound_path) if inbound_path else None
+    provided = read_inventory(inventory_path, retain_locations=True) if inventory_path else None
+    inbound = read_inbound(inbound_path, retain_locations=True) if inbound_path else None
     availability = read_availability(availability_path) if availability_path else None
     live_availability = read_weekly_availability(live_availability_path) if live_availability_path else None
     dispositions = read_activity_dispositions(activity_dispositions_path) if activity_dispositions_path else None

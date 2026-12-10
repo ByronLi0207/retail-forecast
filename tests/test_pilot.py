@@ -1,5 +1,5 @@
 from pathlib import Path
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 import csv
 import hashlib
 import json
@@ -88,16 +88,52 @@ def test_settings_rejected_before_public_download(tmp_path, monkeypatch):
             run_pipeline(tmp_path / "build", tmp_path / "cache", settings)
 
 
+@pytest.mark.parametrize(
+    ("weeks", "units", "availability", "guidance"),
+    [
+        (23, 40, None, ("23 full weeks", "at least 24", "Add earlier complete weeks")),
+        (24, 0, None, ("first eight training weeks", "six weeks with positive sales")),
+        (24, 40, "BULK-A,2024-12-09", ("excluded every selected SKU", "Check the unavailable SKU-weeks")),
+    ],
+    ids=("short-history", "all-zero", "all-quarantined"),
+)
+def test_one_sku_cli_explains_unusable_training_history(tmp_path, capsys, weeks, units, availability, guidance):
+    sales = tmp_path / "sales.csv"
+    first = date(2024, 7, 15)
+    with sales.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("sku", "week", "units"))
+        for index in range(weeks):
+            writer.writerow(("BULK-A", first + timedelta(weeks=index), units))
+
+    output = tmp_path / "build"
+    arguments = [
+        "run", "--weekly-sales", str(sales), "--output", str(output),
+        "--calibration-weeks", "4", "--test-weeks", "4",
+    ]
+    if availability is not None:
+        unavailable = tmp_path / "unavailable.csv"
+        unavailable.write_text(f"sku,week\n{availability}\n")
+        arguments.extend(["--availability", str(unavailable)])
+    with pytest.raises(SystemExit) as error:
+        main(arguments)
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    for detail in guidance:
+        assert detail in message
+    assert not output.exists()
+
+
 def test_wrong_inventory_date_and_pre_review_arrivals_are_rejected(tmp_path):
     example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
     stock = tmp_path / "stock.csv"
-    stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-23,12\n")
-    with pytest.raises(ValueError, match="2024-12-30"):
+    stock.write_text("sku,as_of,on_hand\n\nPANTRY-LG,2024-12-23,12\n")
+    with pytest.raises(ValueError, match=r"stock\.csv\), line 3, column 'as_of':.*2024-12-30"):
         run_pipeline(tmp_path / "build", tmp_path / "cache", weekly_sales_path=example, inventory_path=stock)
     stock.write_text("sku,as_of,on_hand\nPANTRY-LG,2024-12-30,12\n")
     inbound = tmp_path / "inbound.csv"
-    inbound.write_text("sku,due_week,units\nPANTRY-LG,2024-12-30,5\n")
-    with pytest.raises(ValueError, match="after the forecast review"):
+    inbound.write_text("sku,due_week,units\n\nPANTRY-LG,2024-12-30,5\n")
+    with pytest.raises(ValueError, match=r"inbound\.csv\), line 3, column 'due_week':.*after the forecast review.*2024-12-30"):
         run_pipeline(
             tmp_path / "build", tmp_path / "cache",
             weekly_sales_path=example, inventory_path=stock, inbound_path=inbound,

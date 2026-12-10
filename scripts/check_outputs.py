@@ -14,6 +14,7 @@ from pypdf import PdfReader
 
 from retail_forecast.api import create_app
 from retail_forecast.approval import APPROVAL_COLUMNS, approval_window, business_zone
+from retail_forecast.inventory import apply_order_constraints
 
 
 INTEGER_COLUMNS = {
@@ -204,7 +205,16 @@ def main(directory: Path) -> dict:
         assert row.observed_units == expected
     assert policies.groupby("policy").size().to_dict() == {"baseline": 1, "forecast": 6, "buffered_baseline": 6}
     assert policies["units"].nunique() == 1
-    assert (plan["order_quantity"] == (plan["target_stock"] - plan["on_hand"] - plan["on_order"]).clip(lower=0)).all()
+    raw = (plan["target_stock"] - plan["on_hand"] - plan["on_order"]).clip(lower=0)
+    expected_orders = raw
+    supplier_columns = ["raw_order_quantity", "pack_size", "minimum_order_quantity"]
+    if set(supplier_columns).intersection(plan.columns):
+        assert set(supplier_columns).issubset(plan.columns), "Purchase plan is missing supplier quantity columns."
+        assert plan["raw_order_quantity"].eq(raw).all(), "Purchase plan has an incorrect raw shortfall."
+        expected_orders = [
+            apply_order_constraints(*row) for row in plan[supplier_columns].itertuples(index=False, name=None)
+        ]
+    assert plan["order_quantity"].eq(expected_orders).all(), "Purchase plan has an incorrect order quantity."
     assert list(ready.columns) == list(APPROVAL_COLUMNS)
     assert list(scenarios.columns) == ["sku", "review_week", "scenario_quantity"]
     assert audit["order_review"]["run_mode"] == summary["run_mode"]
@@ -277,7 +287,10 @@ def main(directory: Path) -> dict:
         updated = client.get(url, params={"on_hand": MAX_ON_HAND, "on_order": MAX_ON_ORDER})
         assert updated.status_code == 200
         override = updated.json()
-        assert override["order_quantity"] == max(0, sku["target_stock"] - MAX_ON_HAND - MAX_ON_ORDER)
+        override_raw = max(0, sku["target_stock"] - MAX_ON_HAND - MAX_ON_ORDER)
+        assert override["order_quantity"] == apply_order_constraints(
+            override_raw, sku.get("pack_size", 1), sku.get("minimum_order_quantity", 0),
+        )
         assert override["order_status"] == "hold" and "what_if" in override["hold_reasons"]
         assert override["order_ready_quantity"] is None and override["scenario_quantity"] is None
         assert override["inventory_source"] == override["receipt_source"] == "scenario"

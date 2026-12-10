@@ -174,7 +174,10 @@ async function checkDashboard(browser, file) {
     const snapshotInbound = await inbound.inputValue();
     await onHand.fill("0");
     await inbound.fill("0");
-    assert.equal(await order.textContent(), await page.locator("#target-stock").textContent());
+    const packSize = selected.pack_size ?? 1;
+    const required = Math.max(selected.target_stock, selected.minimum_order_quantity ?? 0);
+    const emptyStockOrder = selected.target_stock > 0 ? Math.ceil(required / packSize) * packSize : 0;
+    assert.equal(await order.textContent(), displayQuantity(emptyStockOrder));
     assert.equal(await status.getAttribute("data-status"), "hold");
     assert.match(await reasons.textContent(), /what-if inventory/i);
     assert.equal(await ready.textContent(), displayQuantity(null));

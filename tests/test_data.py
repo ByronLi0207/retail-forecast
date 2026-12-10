@@ -1,8 +1,12 @@
+from hashlib import sha256
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from retail_forecast.data import FIELDS, clean_invoice_lines, prepare_data, read_availability, read_workbook
+from retail_forecast.data import (
+    FIELDS, clean_invoice_lines, prepare_data, read_availability, read_weekly_sales, read_workbook,
+)
 from retail_forecast.pipeline import read_inventory
 
 
@@ -103,15 +107,41 @@ def test_csv_rejects_rows_with_wrong_field_count(tmp_path, reader, contents):
         reader(path)
 
 
-def test_custom_weekly_csv_requires_a_dense_calendar(tmp_path):
-    from retail_forecast.data import read_weekly_sales
+def test_weekly_sales_reads_warehouse_export_without_retaining_extra_columns(tmp_path):
+    path = tmp_path / "warehouse-export.csv"
+    content = (
+        ' Warehouse , SKU , Week , Units \r\n'
+        '   \r\n'
+        '"North, loading\r\ndock", sku-a ,2024-01-01,"1,200"\r\n'
+        'North,sku-a,2024-01-08,0\r\n'
+    ).encode("utf-8-sig")
+    path.write_bytes(content)
+    sales = read_weekly_sales(path)
+    assert sales.to_dict("records") == [
+        {"sku": "SKU-A", "week": pd.Timestamp("2024-01-01"), "units": 1200},
+        {"sku": "SKU-A", "week": pd.Timestamp("2024-01-08"), "units": 0},
+    ]
+    assert sales.attrs["sha256"] == sha256(content).hexdigest()
 
+
+def test_required_units_error_keeps_physical_line_after_multiline_extra_field(tmp_path):
+    path = tmp_path / "warehouse-export.csv"
+    path.write_bytes(
+        b'SKU,Week,Units,Warehouse\r\n\r\n'
+        b'sku-a,2024-01-01,"1,200","North\r\nloading dock"\r\n'
+        b'sku-a,2024-01-08,,North\r\n'
+    )
+    with pytest.raises(ValueError, match=r"warehouse-export\.csv\), line 5, column 'units':.*Fill in blank"):
+        read_weekly_sales(path)
+
+
+def test_custom_weekly_csv_requires_a_dense_calendar(tmp_path):
     path = tmp_path / "weekly.csv"
     path.write_text("sku,week,units\nITEM-A,2024-01-01,10\nitem-b,2024-01-08,0\n")
-    with pytest.raises(ValueError, match="each SKU"):
+    with pytest.raises(ValueError, match=r"weekly\.csv\), line 2, column 'week':.*ITEM-A.*2024-01-08.*0"):
         read_weekly_sales(path)
     path.write_text("sku,week,units\nITEM-A,2024-01-01,10\nitem-a,2024-01-15,0\n")
-    with pytest.raises(ValueError, match="consecutive"):
+    with pytest.raises(ValueError, match=r"weekly\.csv\), line 3, column 'week':.*2024-01-08.*every SKU"):
         read_weekly_sales(path)
     path.write_text("sku,week,units\nITEM-A,2024-01-02,10\n")
     with pytest.raises(ValueError, match="Monday"):

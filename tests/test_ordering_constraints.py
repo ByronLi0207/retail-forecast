@@ -3,6 +3,7 @@ import hashlib
 from itertools import product
 import json
 from pathlib import Path
+import runpy
 
 from fastapi.testclient import TestClient
 import pytest
@@ -99,6 +100,9 @@ def test_supplier_quantities_flow_through_the_cli_queue_and_api(tmp_path):
     audit = json.loads((output / "run_audit.json").read_text(encoding="utf-8"))
     assert audit["pilot_input_sha256"]["ordering_constraints"] == hashlib.sha256(terms.read_bytes()).hexdigest()
     assert audit["ordering_constraints"] == {"adjusted_skus": 1, "unused_skus": ["OLD-SKU"]}
+
+    check_outputs = runpy.run_path(str(EXAMPLES.parent / "scripts" / "check_outputs.py"))["main"]
+    check_outputs(output)
 
     with TestClient(create_app(output / "snapshot.json")) as client:
         url = "/v1/skus/PANTRY-LG"

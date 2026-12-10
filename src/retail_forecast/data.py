@@ -106,6 +106,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
         raise ValueError(f"{location}, line {line}, character column {column}: use UTF-8 encoding.") from exc
 
     header = None
+    positions = []
     rows = []
     lines = []
     source = StringIO(decoded, newline="")
@@ -129,9 +130,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
             for name in fields:
                 if name not in header:
                     raise ValueError(f"{location}, line {line}, column {name!r}: missing required column.")
-            for position, name in enumerate(header, start=1):
-                if name not in fields:
-                    raise ValueError(f"{location}, line {line}, column {position}: unexpected header {name!r}.")
+            positions = [position for position, name in enumerate(header) if name in fields]
             continue
         if len(row) != len(header):
             column = repr(header[len(row)]) if len(row) < len(header) else len(header) + 1
@@ -140,13 +139,14 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
                 f"{location}, line {line}, column {column}: record {len(rows) + 2} "
                 f"must have {len(header)} fields, found {len(row)}.{detail}"
             )
-        rows.append(row)
+        rows.append([row[position] for position in positions])
         lines.append(line)
     if header is None:
         raise ValueError(f"{location}, line 1, column {fields[0]!r}: missing CSV header.")
 
-    frame = pd.DataFrame(rows, columns=header, dtype="string")
-    frame.attrs.update(sha256=sha256(content).hexdigest(), _csv_context=(location, tuple(lines)))
+    frame = pd.DataFrame(rows, columns=[header[position] for position in positions], dtype="string")
+    # Pandas copies attrs during column operations. Keep the line numbers in an array-backed index.
+    frame.attrs.update(sha256=sha256(content).hexdigest(), _csv_context=(location, pd.Index(lines, dtype="int64")))
     codes = frame["sku"].str.strip()
     _validate_csv_column(
         frame["sku"], ~codes.str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"),
@@ -182,7 +182,8 @@ def _unit_counts(values: pd.Series) -> pd.Series:
     text = values.str.strip()
     valid = text.str.fullmatch(r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})")
     _validate_csv_column(
-        values, ~valid, "Use nonnegative whole units of at most nine digits, with correctly grouped thousands.",
+        values, ~valid, "Use nonnegative whole units of at most nine digits, with correctly grouped thousands. "
+        "Fill in blank counts with confirmed values.",
     )
     return text.str.replace(",", "", regex=False).astype("int64")
 
@@ -219,20 +220,21 @@ def read_activity_dispositions(path: Path) -> pd.DataFrame:
     return _finish_csv(frame)
 
 
-def read_inventory(path: Path) -> pd.DataFrame:
+def read_inventory(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "as_of", "on_hand"), "Inventory")
     _validate_csv_column(frame["sku"], frame["sku"].duplicated(), "Inventory CSV needs unique SKUs.")
-    return _finish_csv(frame.assign(as_of=_monday_dates(frame["as_of"]), on_hand=_unit_counts(frame["on_hand"])))
+    frame = frame.assign(as_of=_monday_dates(frame["as_of"]), on_hand=_unit_counts(frame["on_hand"]))
+    return frame if retain_locations else _finish_csv(frame)
 
 
-def read_inbound(path: Path) -> pd.DataFrame:
+def read_inbound(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
     frame = read_csv_fields(path, ("sku", "due_week", "units"), "Inbound")
     frame = frame.assign(due_week=_monday_dates(frame["due_week"]), units=_unit_counts(frame["units"]))
     _validate_csv_column(
         frame["due_week"], frame.duplicated(["sku", "due_week"]),
         "Inbound CSV needs one row per SKU and due week. Sum receipts due in the same week.",
     )
-    return _finish_csv(frame)
+    return frame if retain_locations else _finish_csv(frame)
 
 
 def read_ordering_constraints(path: Path) -> pd.DataFrame:
@@ -256,10 +258,23 @@ def read_weekly_sales(path: Path) -> pd.DataFrame:
         sales["week"], sales.duplicated(["sku", "week"]), "Weekly sales CSV contains a duplicate SKU and week.",
     )
     weeks = pd.DatetimeIndex(sales["week"].unique()).sort_values()
-    if not weeks.equals(pd.date_range(weeks[0], weeks[-1], freq="W-MON")):
-        raise ValueError("Weekly sales CSV must contain consecutive Mondays.")
+    missing_weeks = pd.date_range(weeks[0], weeks[-1], freq="W-MON").difference(weeks)
+    if len(missing_weeks):
+        missing_week = missing_weeks[0]
+        next_week = weeks[weeks.searchsorted(missing_week)]
+        _validate_csv_column(
+            sales["week"], sales["week"].eq(next_week),
+            f"Week {missing_week.date()} is missing before this date. Add a row for every SKU that Monday.",
+        )
     if len(sales) != len(weeks) * sales["sku"].nunique():
-        raise ValueError("Weekly sales CSV must include each SKU in every week, with explicit zeros.")
+        week_counts = sales.groupby("sku", sort=False)["week"].size()
+        sku = week_counts.index[week_counts.lt(len(weeks))][0]
+        same_sku = sales["sku"].eq(sku)
+        missing_week = weeks.difference(sales.loc[same_sku, "week"])[0]
+        _validate_csv_column(
+            sales["week"], same_sku,
+            f"SKU {sku} is missing week {missing_week.date()}. Add that row. Enter 0 only if there were no sales.",
+        )
     return _finish_csv(sales)
 
 
@@ -328,7 +343,12 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
         raise ValueError("Use at least four calibration and test weeks and one SKU per segment.")
     cutoff = len(starts) - calibration_weeks - test_weeks
     if cutoff < 16:
-        raise ValueError("The panel needs at least 16 full weeks before calibration and test.")
+        required_weeks = 16 + calibration_weeks + test_weeks
+        raise ValueError(
+            f"Sales history contains {len(starts)} full weeks. This run needs at least {required_weeks} "
+            f"weeks (16 training, {calibration_weeks} calibration, {test_weeks} test). "
+            "Add earlier complete weeks and rerun."
+        )
     initial = weekly.loc[(weekly["week"] < starts[cutoff]) & weekly["units"].gt(0)]
     cohort, training_history, segments = _pick_cohort(initial, starts[:cutoff], skus_per_segment)
     availability_rows = 0
@@ -347,7 +367,15 @@ def _build_panel(weekly, sale_lines, starts, audit, calibration_weeks, test_week
         quarantined = set(cohort.loc[excluded, "sku"])
         cohort = cohort.loc[~excluded]
     if cohort.empty:
-        raise ValueError("No SKUs have enough history after availability screening.")
+        if quarantined:
+            raise ValueError(
+                "Availability screening excluded every selected SKU. "
+                "Check the unavailable SKU-weeks or supply sales history for more eligible items."
+            )
+        raise ValueError(
+            "No SKU has enough positive sales history. Supply sales history for at least one SKU "
+            "with a sale in the first eight training weeks and at least six weeks with positive sales during training."
+        )
 
     catalog = cohort.assign(
         description="" if sale_lines is None else cohort["sku"].map(
