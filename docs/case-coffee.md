@@ -28,6 +28,8 @@ PY
 
 Run the forecast using the bundled `examples/coffee-weekly.csv`. To use your own prepared copy, use `coffee-weekly.csv` from the steps above.
 
+The README command writes to `build/`. This example uses `--output build-coffee` to save the coffee forecast separately.
+
 ```sh
 uv run --locked retail-forecast run --weekly-sales examples/coffee-weekly.csv --output build-coffee --details
 awk -F, 'NR==1 || ($1=="AMERICANO" && $4=="gradient_boosting")' build-coffee/forecasts.csv | cut -d, -f1-2,4-7
