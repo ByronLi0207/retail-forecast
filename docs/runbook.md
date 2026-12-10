@@ -11,6 +11,10 @@ uv run --locked retail-forecast run
 
 The first run downloads the public UCI Online Retail II archive into `.cache/data/` and verifies its SHA-256 digest. Later runs reuse the verified archive. Each Monday label denotes one complete Monday-to-Sunday sales week. The purchase plan applies to the next Monday in that historical series. Find the date and run settings in `build/run_audit.json` under `replenishment`.
 
+`uv run --locked retail-forecast run` with no files downloads the public Online Retail II dataset (43.5 MiB, UCI, CC BY 4.0) and runs 240 SKUs over 16 test weeks. In that run the nominal 90% intervals contained 90.0% of 3,840 held-out weekly observations. Try changing stock on hand in the [interactive dashboard](https://htmlpreview.github.io/?https://github.com/ByronLi0207/retail-forecast/blob/main/docs/index.html). The tables and their caveats are in [docs/details.md](details.md).
+
+Pass `--cache .cache/retail-data` to use a different archive directory.
+
 ## Pilot on retailer weekly sales
 
 ```bash
@@ -23,7 +27,23 @@ The four-SKU example is synthetic. Replace its path with a private CSV for a pil
 
 Default settings require at least 48 full weeks, including 16 before calibration, 16 for calibration and 16 for the test. Both evaluation windows have a four-week minimum. Calibration must also cover lead time plus one review week, so a four-week lead needs at least five calibration weeks. SKU selection requires at least one sale in the first eight training weeks and at least six positive training weeks. By default the pilot retains up to 80 eligible SKUs per segment. Set `--skus-per-segment` to change the cap. Check the retained cohort in `purchase_plan.csv` and every excluded SKU with its reason in `cohort_exclusions.csv`. For steadier annual comparisons, supply at least 52 weeks before calibration and test.
 
+Set `--calibration-weeks` and `--test-weeks` to change the evaluation windows.
+
 The pilot reads the CSV without contacting UCI and includes its checksum in the audit. Use a separate output directory for each private scenario and keep it out of published demo assets.
+
+## Format the input files
+
+| File | Columns | Meaning |
+| --- | --- | --- |
+| weekly sales | `sku,week,units` | units sold per SKU per week; `week` is the Monday |
+| inventory | `sku,as_of,on_hand` | stock on hand on the review date |
+| inbound | `sku,due_week,units` | open receipts and the week they are due |
+
+Use UTF-8 CSVs. Required headers are matched without regard to case or surrounding spaces. Extra named columns are ignored. Quote comma-grouped counts such as `"1,200"`.
+
+Supply one sales row per SKU for every consecutive Monday, including a `0` for a week with no sales. Fill in missing counts before running. Default settings need 48 complete weeks. To enter the modeled cohort, a SKU needs at least six weeks with sales in the training period, with its first sale in the first eight training weeks. The default cap is 80 SKUs per demand segment. Set `--skus-per-segment` to change it. See `cohort_exclusions.csv` for skipped SKUs.
+
+Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complete sales week. Inventory `as_of` and `--receipts-complete-as-of` must match that Monday. Inbound `due_week` must be a later Monday. Use `--no-open-receipts` with the same attestation date if there are no open receipts.
 
 ## Test lead time and cost assumptions
 
@@ -39,6 +59,48 @@ uv run --locked retail-forecast run \
 ```
 
 Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of sales, respectively. `--service-quantile` sets the plan's quantile. `--planning-method buffered-mean` uses calibrated trailing-four-week forecasts for the plan and its SKU endpoints. The default `forecast` method uses the candidate selected on calibration WAPE. Each run evaluates the plain four-week mean and all six quantiles for both methods. Under `replenishment.cost_sensitivity`, compare the cheapest tested settings after repricing shortages, charging one additional week for ending on-hand, or replaying from changed opening stock.
+
+## Read the output files
+
+| File | Contents |
+| --- | --- |
+| `index.html` | the dashboard; it works offline |
+| `forecasts.csv` | point forecast and interval for each SKU |
+| `purchase_plan.csv` | target stock, suggested quantity and hold reasons |
+| `order_ready.csv` | eligible positive orders from a live run |
+| `scenario_queue.csv` | eligible positive orders from a historical run |
+| `cohort_exclusions.csv` | why a SKU was left out of the forecast |
+| `stock_exclusions.csv` | inventory and receipt rows to reconcile |
+| `metrics.csv` | forecast accuracy of each model in the rolling test |
+| `policy_frontier.csv` | holding cost against unmet sales for each ordering policy |
+| `executive-summary.pdf` | a two-page summary when you pass `--pdf` |
+
+Check `hold_reasons` in `purchase_plan.csv` when a SKU is held. `pre_arrival_shortage_weeks` lists projected shortages before dated receipts arrive.
+
+![The dashboard for one SKU: weekly sales with next week's forecast and interval, the suggested order quantity, and a table comparing ordering policies.](dashboard.png)
+
+### Show diagnostics or make a PDF
+
+Add `--details` for model and coverage diagnostics and `--pdf` for a two-page summary. The example uses a separate directory to keep the pilot results available.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --output build-summary \
+  --planning-method buffered-mean --service-quantile 0.90 --details --pdf
+```
+
+```text
+Historical run for the week of 2024-12-30.
+1 test order to review in build-summary/scenario_queue.csv.
+3 SKUs need a check. See build-summary/purchase_plan.csv for hold reasons.
+Open build-summary/index.html for the dashboard.
+Open build-summary/executive-summary.pdf for the PDF summary.
+Modeled 4 SKUs. Rolling test from 2024-09-09 to 2024-12-23.
+Observed coverage of the nominal 90% weekly interval for gradient_boosting was 87.5%.
+The purchase plan uses trailing_mean at the 90% ordering quantile.
+See build-summary/run_audit.json for input checks and run settings.
+```
 
 ## Review and export
 
@@ -95,6 +157,56 @@ uv run --locked retail-forecast run \
 
 Keep inventory files, internal availability files, and derived custom snapshots in the buyer's approved workspace. Publish the source-only demo dashboard.
 
+## Round orders to supplier packs and minimums
+
+Pass `--ordering-constraints` with a CSV containing `sku,pack_size,minimum_order_quantity`. Both quantities are whole units. Quote comma-grouped numbers such as `"1,200"`. SKUs without a rule use a pack size of 1 and a minimum of 0.
+
+The purchase plan shows the raw shortfall and the smallest pack multiple that covers both the shortfall and the supplier minimum. Zero shortfalls stay at zero. Unused rules are listed in `run_audit.json`. The historical replay compares policies before supplier rounding.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --ordering-constraints examples/ordering_constraints.csv \
+  --planning-method buffered-mean --service-quantile 0.90 --output plan
+cut -d, -f1,7-10 plan/purchase_plan.csv
+```
+
+The `cut` command prints these columns.
+
+```text
+sku,raw_order_quantity,pack_size,minimum_order_quantity,order_quantity
+PANTRY-LG,361,24,150,384
+PANTRY-SM,45,12,53,60
+STORAGE-A,15,1,0,15
+STORAGE-B,11,1,0,11
+```
+
+## See shortage risk in the approval queue
+
+Run from the root of the cloned repository. This example uses synthetic stock and receipts. The risk columns match `purchase_plan.csv` in both queues and the checked live export.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/approval_inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --planning-method buffered-mean \
+  --service-quantile 0.90 --output build-approval
+```
+
+```text
+Historical run for the week of 2024-12-30.
+2 test orders to review in build-approval/scenario_queue.csv.
+2 SKUs need a check. See build-approval/purchase_plan.csv for hold reasons.
+Open build-approval/index.html for the dashboard.
+```
+
+The gap is rounded up to whole units. The receipt is the first one due after the shortage week, even if it falls outside the protection window. The four cells are blank when no shortage is projected.
+
+```csv
+sku,review_week,scenario_quantity,first_shortage_week,next_receipt_week,shortage_units,receipt_risk
+PANTRY-LG,2024-12-30,361,2024-12-30,2025-01-06,79,shortage_before_receipt
+PANTRY-SM,2024-12-30,60,2024-12-30,,15,shortage_no_receipt
+```
+
 ## Run the current week's approval queue
 
 Use `--live` with retailer sales through the latest completed Monday-to-Sunday week. The next forecast and dated stock must be for the review Monday in the business timezone. Supply the buyer's IANA timezone, planning method, quantile and holding and shortage rates explicitly. The audit saves those choices. The batch calculates when the week starts and expires, both as UTC timestamps. The API, dashboard and approval export use the same timestamps. The dashboard updates at expiration, on focus or when it becomes visible.
@@ -103,8 +215,10 @@ Supply `--live-availability` with the `sku,week,status` columns. For each modele
 
 Use `--activity-dispositions inputs/activity.csv` to record a buyer decision on a modeled SKU flagged after eight weeks without sales. The CSV uses `sku,as_of,decision,reason`. Set `as_of` to this run's review Monday, use `confirm_active` or `keep_on_hold`, and record the reason. Confirming an item active clears its activity hold for that review. Each other approval condition still applies. The plan, API and audit retain the original activity flag and the decision.
 
+Put the current sales, stock, open receipts and availability CSVs at the paths below. The first line calculates the review Monday in the example's London timezone. Use the same timezone in both commands.
+
 ```bash
-REVIEW_MONDAY=YYYY-MM-DD  # Replace with the same review date as the inventory file.
+REVIEW_MONDAY=$(uv run --locked python -c 'from datetime import datetime, timedelta; from zoneinfo import ZoneInfo; day = datetime.now(ZoneInfo("Europe/London")).date(); print(day - timedelta(days=day.weekday()))')
 uv run --locked retail-forecast run --live --business-timezone Europe/London \
   --weekly-sales inputs/current-sales.csv --output build-live \
   --inventory inputs/current-stock.csv --inbound inputs/open-receipts.csv \
@@ -116,6 +230,21 @@ uv run --locked retail-forecast export-approval --snapshot build-live/snapshot.j
 ```
 
 Run the export just before buyer review and always use the active build's `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a standalone copy, a superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
+
+### Why a copied snapshot cannot be exported
+
+- `export-approval` exits with code 1 for a standalone snapshot copy or a superseded batch. Use the active build's `snapshot.json`.
+
+After building the README pilot, try exporting a separate copy of its snapshot. The export exits with code 1 and prints the message below.
+
+```sh
+cp build-pilot/snapshot.json copied-snapshot.json
+uv run --locked retail-forecast export-approval --snapshot copied-snapshot.json
+```
+
+```text
+Approval export failed: Use the current build's snapshot.json. A standalone copy cannot be checked.
+```
 
 ## Serve the buying snapshot
 
@@ -160,6 +289,10 @@ docker run --rm -p 127.0.0.1:8000:8000 \
 ```
 
 The batch uses the host UID and GID so it can write to host-owned Linux mounts. The service opens the finished snapshot read-only. Use the health and SKU checks above against the container.
+
+## Compare forecasts and buying policies
+
+Four forecasting models (seasonal naive, a trailing four-week mean, exponential smoothing and gradient boosting) are scored on a rolling test over the most recent weeks. Prediction intervals come from the errors made in that test, pooled by demand segment. The order quantity covers the lead time and review period at the chosen service quantile, less stock on hand and receipts that arrive in time. The replay then runs each policy over the test weeks and counts holding cost and unmet sales. The exact rules are in [METHODOLOGY.md](../METHODOLOGY.md).
 
 ## Recover a failed run
 
