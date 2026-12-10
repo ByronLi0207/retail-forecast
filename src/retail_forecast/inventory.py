@@ -111,6 +111,9 @@ def _replay(
 
     holding = unit_weeks * holding_cost
     shortage = lost_units * shortage_cost
+    total_cost = holding + shortage
+    if not math.isfinite(total_cost):
+        raise ValueError("Replay cost exceeds the numeric range. Use smaller --holding-cost or --shortage-cost rates.")
     return {
         "units": units,
         "lost_units": lost_units,
@@ -121,7 +124,7 @@ def _replay(
         "holding_unit_weeks": unit_weeks,
         "holding_cost": holding,
         "shortage_cost": shortage,
-        "total_cost": holding + shortage,
+        "total_cost": total_cost,
         "ordered_units": ordered_units,
         "ending_on_hand_units": int(on_hand.sum()),
         "ending_on_order_units": int(on_order.sum()) + (int(remaining.sum()) if remaining is not None else 0),
@@ -189,6 +192,10 @@ def _cost_sensitivity(
             )
             for policy, replay in replays.items()
         }
+        if any(not math.isfinite(cost) for cost in costs.values()):
+            raise ValueError(
+                f"Replay cost exceeds the numeric range in {name}. Use smaller --holding-cost or --shortage-cost rates."
+            )
         # Keep the first policy in published replay order if modeled costs tie.
         lowest_policy, lowest_quantile = min(costs, key=costs.get)
         results.append({
@@ -353,12 +360,14 @@ def run_inventory(
         for (policy, quantile), metrics in primary.items()
     ]
     policies = pd.DataFrame(rows)
-    # All rows face identical demand, so comparing lost counts also compares lost-unit rates.
-    costs = policies["holding_cost"].to_numpy()
+    # Compare exact counts. Holding costs tie across all policies when the rate is zero.
+    holdings = policies["holding_unit_weeks"].to_numpy()
+    if holding_cost == 0:
+        holdings = np.zeros_like(holdings)
     losses = policies["lost_units"].to_numpy()
     policies["pareto"] = [
-        not np.any((costs <= cost) & (losses <= loss) & ((costs < cost) | (losses < loss)))
-        for cost, loss in zip(costs, losses)
+        not np.any((holdings <= held) & (losses <= loss) & ((holdings < held) | (losses < loss)))
+        for held, loss in zip(holdings, losses)
     ]
     recommendations = _recommend(current, prior_mean, service_quantile, inventory, ordering_constraints)
     settings = {

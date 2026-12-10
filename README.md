@@ -40,7 +40,7 @@ Start `run` with `uv run --locked retail-forecast`. For flag rows, add flags tha
 
 | Task | Command or options | How to use it |
 | --- | --- | --- |
-| Plan from weekly sales only | `run --weekly-sales examples/weekly_sales.csv --output build-pilot` | [Pilot on retailer weekly sales](docs/runbook.md#pilot-on-retailer-weekly-sales) |
+| Plan from weekly sales only | `run --weekly-sales examples/weekly_sales.csv --output build-sales-only` | [Pilot on retailer weekly sales](docs/runbook.md#pilot-on-retailer-weekly-sales) |
 | Confirm there are no open receipts | Replace `--inbound examples/inbound.csv` with `--no-open-receipts`. Keep `--receipts-complete-as-of 2024-12-30`. | [Supply inventory and availability inputs](docs/runbook.md#supply-inventory-and-availability-inputs) |
 | Use supplier packs and minimums | `--ordering-constraints examples/ordering_constraints.csv --output plan` | [Round orders to supplier packs and minimums](docs/runbook.md#round-orders-to-supplier-packs-and-minimums) |
 | Find shortages before receipts arrive | `--inventory examples/approval_inventory.csv --output build-approval` | [See shortage risk in the approval queue](docs/runbook.md#see-shortage-risk-in-the-approval-queue) |
@@ -62,7 +62,7 @@ See how to [serve and check the local API](docs/runbook.md#serve-the-buying-snap
 - Sales are not demand. Weeks with no stock look like weeks with no interest unless you supply availability data.
 - The costs in the replay are illustrative rates. Savings in your accounts depend on your own costs, lead times and pack sizes.
 - Interval coverage is an average over SKUs and weeks. Individual SKUs can do worse.
-- `export-approval` exits with code 1 for a standalone snapshot copy or a superseded batch. Use the active build's `snapshot.json`.
+- `export-approval` checks that `--snapshot` belongs to the current batch in the buyer's `--active-output` directory.
 - Default settings need 48 complete weeks and keep up to 80 eligible SKUs per demand segment. See [cohort rules](docs/runbook.md#format-the-input-files).
 - Historical runs write test orders. A checked live export requires current stock and verified availability.
 

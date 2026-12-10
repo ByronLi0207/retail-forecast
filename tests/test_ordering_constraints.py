@@ -1,4 +1,5 @@
 import csv
+from datetime import UTC, datetime
 import hashlib
 from itertools import product
 import json
@@ -54,6 +55,59 @@ def test_supplier_csv_errors_locate_the_physical_row_and_column(tmp_path, conten
     assert "column" in message and column in message
 
 
+def test_historical_run_reports_unmatched_supplier_sku(tmp_path, capsys):
+    terms = tmp_path / "packs.csv"
+    terms.write_text((EXAMPLES / "ordering_constraints.csv").read_text().replace("PANTRY-LG,", "\nPANTRY-L6,"))
+    output = tmp_path / "build"
+    main([
+        "run", "--weekly-sales", str(EXAMPLES / "weekly_sales.csv"), "--inventory", str(EXAMPLES / "inventory.csv"),
+        "--inbound", str(EXAMPLES / "inbound.csv"), "--receipts-complete-as-of", "2024-12-30",
+        "--planning-method", "buffered-mean", "--service-quantile", "0.90",
+        "--ordering-constraints", str(terms), "--output", str(output),
+    ])
+    message = capsys.readouterr().out
+    assert "packs.csv), line 3, column 'sku': SKU 'PANTRY-L6' is missing from sales." in message
+    assert "including leading zeros" in message
+    audit = json.loads((output / "run_audit.json").read_text())
+    assert audit["ordering_constraints"]["unmatched_skus"] == ["PANTRY-L6"]
+
+
+def test_live_run_rejects_supplier_sku_that_lost_leading_zeros(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2024, 12, 30, 12, tzinfo=UTC))
+    sales = tmp_path / "sales.csv"
+    stock = tmp_path / "stock.csv"
+    inbound = tmp_path / "inbound.csv"
+    for source, target in zip(("weekly_sales.csv", "inventory.csv", "inbound.csv"), (sales, stock, inbound)):
+        target.write_text((EXAMPLES / source).read_text().replace("PANTRY-LG,", "000731,"))
+    availability = tmp_path / "availability.csv"
+    availability.write_text(
+        "sku,week,status\n" + "".join(f"000731,2024-12-{day:02d},available\n" for day in (2, 9, 16, 23))
+    )
+    terms = tmp_path / "packs.csv"
+    terms.write_text("sku,pack_size,minimum_order_quantity\n\n000731,24,150\n")
+    output = tmp_path / "build"
+    arguments = [
+        "run", "--live", "--business-timezone", "UTC", "--weekly-sales", str(sales), "--inventory", str(stock),
+        "--inbound", str(inbound), "--receipts-complete-as-of", "2024-12-30", "--live-availability", str(availability),
+        "--planning-method", "buffered-mean", "--service-quantile", "0.90", "--holding-cost", "0.08",
+        "--shortage-cost", "1.50", "--ordering-constraints", str(terms), "--output", str(output),
+    ]
+    main(arguments)
+    queue = output / "order_ready.csv"
+    assert next(csv.DictReader(queue.read_text().splitlines()))["order_ready_quantity"] == "384"
+    published = queue.resolve()
+    capsys.readouterr()
+
+    terms.write_text(terms.read_text().replace("000731,", "731,"))
+    with pytest.raises(SystemExit) as error:
+        main(arguments)
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert "packs.csv), line 3, column 'sku': SKU '731' is missing from sales." in message
+    assert "including leading zeros" in message
+    assert queue.resolve() == published
+
+
 def test_supplier_quantities_flow_through_the_cli_queue_and_api(tmp_path):
     terms = tmp_path / "supplier-terms.csv"
     terms.write_bytes(
@@ -101,7 +155,9 @@ def test_supplier_quantities_flow_through_the_cli_queue_and_api(tmp_path):
         }]
     audit = json.loads((output / "run_audit.json").read_text(encoding="utf-8"))
     assert audit["pilot_input_sha256"]["ordering_constraints"] == hashlib.sha256(terms.read_bytes()).hexdigest()
-    assert audit["ordering_constraints"] == {"adjusted_skus": 1, "unused_skus": ["OLD-SKU"]}
+    assert audit["ordering_constraints"] == {
+        "adjusted_skus": 1, "unused_skus": ["OLD-SKU"], "unmatched_skus": ["OLD-SKU"],
+    }
 
     check_outputs = runpy.run_path(str(EXAMPLES.parent / "scripts" / "check_outputs.py"))["main"]
     check_outputs(output)

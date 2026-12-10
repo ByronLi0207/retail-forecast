@@ -325,11 +325,12 @@ def test_fresh_live_date_uses_shared_approval_and_stale_snapshot_holds(tmp_path,
         assert trial["receipt_source"] == "scenario" and trial["saved_receipt_source"] == "provided"
         assert trial["receipt_attested_as_of"] is None and trial["saved_receipt_attested_as_of"] == "2024-12-30"
         assert trial["saved_inventory_as_of"] == "2024-12-30" and trial["order_ready_quantity"] is None
-        main(["export-approval", "--snapshot", str(output / "snapshot.json")])
+        export = ["export-approval", "--snapshot", str(output / "snapshot.json"), "--active-output", str(output)]
+        main(export)
         assert list(csv.DictReader(capsys.readouterr().out.splitlines())) == [row]
         monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2025, 1, 6, 7, tzinfo=UTC))
         with pytest.raises(SystemExit) as error:
-            main(["export-approval", "--snapshot", str(output / "snapshot.json")])
+            main(export)
         assert error.value.code == 1
         assert capsys.readouterr().out == ""
         expired = client.get("/v1/skus/PANTRY-LG").json()

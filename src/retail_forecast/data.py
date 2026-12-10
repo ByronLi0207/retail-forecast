@@ -107,6 +107,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
 
     header = None
     positions = []
+    unnamed_positions = []
     rows = []
     lines = []
     source = StringIO(decoded, newline="")
@@ -131,6 +132,7 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
                 if name not in header:
                     raise ValueError(f"{location}, line {line}, column {name!r}: missing required column.")
             positions = [position for position, name in enumerate(header) if name in fields]
+            unnamed_positions = [position for position, name in enumerate(header) if not name]
             continue
         if len(row) != len(header):
             column = repr(header[len(row)]) if len(row) < len(header) else len(header) + 1
@@ -139,6 +141,12 @@ def read_csv_fields(path: Path, fields: tuple[str, ...], label: str) -> pd.DataF
                 f"{location}, line {line}, column {column}: record {len(rows) + 2} "
                 f"must have {len(header)} fields, found {len(row)}.{detail}"
             )
+        for position in unnamed_positions:
+            if row[position].strip():
+                raise ValueError(
+                    f"{location}, line {line}, column {position + 1}: value under an unnamed header. "
+                    "Name the column if it is intentional. Put numbers with thousands separators in double quotes."
+                )
         rows.append([row[position] for position in positions])
         lines.append(line)
     if header is None:
@@ -237,7 +245,7 @@ def read_inbound(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
     return frame if retain_locations else _finish_csv(frame)
 
 
-def read_ordering_constraints(path: Path) -> pd.DataFrame:
+def read_ordering_constraints(path: Path, *, retain_locations: bool = False) -> pd.DataFrame:
     """Read supplier pack sizes and minimum order quantities in units."""
     fields = ("sku", "pack_size", "minimum_order_quantity")
     frame = read_csv_fields(path, fields, "Ordering constraints")
@@ -245,7 +253,8 @@ def read_ordering_constraints(path: Path) -> pd.DataFrame:
     packs = _unit_counts(frame["pack_size"])
     _validate_csv_column(frame["pack_size"], packs.eq(0), "Pack size must be at least 1 unit.")
     minimums = _unit_counts(frame["minimum_order_quantity"])
-    return _finish_csv(frame.assign(pack_size=packs, minimum_order_quantity=minimums))
+    frame = frame.assign(pack_size=packs, minimum_order_quantity=minimums)
+    return frame if retain_locations else _finish_csv(frame)
 
 
 def read_weekly_sales(path: Path) -> pd.DataFrame:

@@ -119,6 +119,16 @@ def test_stock_and_receipt_errors_locate_bad_cells(tmp_path, reader, filename, h
         reader(path)
 
 
+def test_inventory_rejects_values_under_an_unnamed_header(tmp_path):
+    path = tmp_path / "stock.csv"
+    path.write_text("sku,as_of,on_hand,\nPANTRY-LG,2024-12-30,1,200\n")
+    with pytest.raises(ValueError, match=r"stock\.csv\), line 2, column 4:.*unnamed.*thousands"):
+        read_inventory(path)
+
+    path.write_text('sku,as_of,on_hand,\nPANTRY-LG,2024-12-30,"1,200",\n')
+    assert read_inventory(path)["on_hand"].tolist() == [1200]
+
+
 def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):
     panel = pd.DataFrame({"sku": ["11111"], "week": [pd.Timestamp("2020-01-06")], "units": [6]})
     path = tmp_path / "weekly_sales.parquet"

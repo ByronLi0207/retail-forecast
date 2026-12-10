@@ -41,6 +41,8 @@ def main(argv=None):
     export = commands.add_parser("export-approval", help="Write a freshness-checked approval CSV.")
     export.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"),
                         help="The current build's snapshot.json.")
+    export.add_argument("--active-output", type=Path,
+                        help="Output directory used for the active live build. Required for approvals.")
     export.add_argument("--output", type=Path, help="Atomically replace this CSV on success. Defaults to standard output.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
@@ -58,7 +60,9 @@ def main(argv=None):
         from .api import write_approval_export
 
         try:
-            write_approval_export(arguments.snapshot, sys.stdout, output=arguments.output)
+            write_approval_export(
+                arguments.snapshot, sys.stdout, active_output=arguments.active_output, output=arguments.output,
+            )
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Approval export failed: {exc}\n")
         return
@@ -108,6 +112,8 @@ def main(argv=None):
     eligible = sum((sku[quantity_field] or 0) > 0 for sku in payload["skus"])
     order = "order" if eligible == 1 else "orders"
     print(f"{summary['run_mode'].title()} run for the week of {summary['forecast_week']}.")
+    if warning := summary.get("ordering_constraints_warning"):
+        print(f"{warning} See {output / 'run_audit.json'} for unmatched supplier SKUs.")
     if live:
         print(f"{eligible} {order} ready for approval in {output / 'order_ready.csv'}.")
     else:

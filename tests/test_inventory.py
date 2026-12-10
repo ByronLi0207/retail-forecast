@@ -1,8 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from retail_forecast.cli import main
 from retail_forecast.inventory import order_quantity, run_inventory
 
 
@@ -52,6 +54,42 @@ def test_two_week_lead_time_keeps_outstanding_units_in_inventory_position():
     assert forecast.holding_cost == 0
     assert forecast.pareto
     assert not result.policies.query("policy == 'forecast' and quantile == 0.95").iloc[0].pareto
+
+
+def test_pareto_uses_exact_holding_units_and_ties_when_holding_is_free():
+    target = 2**53 - 8
+    quantiles = dict.fromkeys((50, 65, 75, 85, 90), target)
+    quantiles[95] = target + 1
+    for rate, q95_pareto in ((0.08, False), (0, True)):
+        result = sample_run([0] * 4, [0, 1, 1, 1, 1, 1], quantiles, holding_cost=rate)
+        q90, q95 = result.policies.query("policy == 'forecast' and quantile >= 0.90").itertuples(index=False)
+        assert q90.lost_units == q95.lost_units == 0
+        assert q90.holding_unit_weeks == 45_035_996_273_704_911
+        assert q95.holding_unit_weeks == 45_035_996_273_704_916
+        assert q90.holding_cost == q95.holding_cost
+        assert q90.pareto and q95.pareto is q95_pareto
+
+
+def test_overflowing_replay_cost_stops_publication(tmp_path, capsys):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = tmp_path / "build"
+    with pytest.raises(SystemExit) as error:
+        main([
+            "run", "--weekly-sales", str(examples / "weekly_sales.csv"),
+            "--inventory", str(examples / "inventory.csv"), "--inbound", str(examples / "inbound.csv"),
+            "--receipts-complete-as-of", "2024-12-30", "--output", str(output),
+            "--planning-method", "buffered-mean", "--service-quantile", "0.50", "--holding-cost", "1e305",
+        ])
+    assert error.value.code == 1
+    assert "Use smaller --holding-cost or --shortage-cost rates" in capsys.readouterr().err
+    assert not (output / "policy_frontier.csv").exists()
+    assert not (output / "snapshot.json").exists()
+
+
+def test_overflowing_sensitivity_cost_is_rejected_even_when_replay_costs_fit():
+    quantiles = dict.fromkeys((50, 65, 75, 85, 90, 95), 0)
+    with pytest.raises(ValueError, match="high_shortage_cost.*Use smaller --holding-cost or --shortage-cost rates"):
+        sample_run([0] * 4, [0, 1, 1], quantiles, shortage_cost=8e307)
 
 
 def test_current_recommendation_uses_provided_inventory_position_when_available():

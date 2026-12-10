@@ -3,6 +3,7 @@ import csv
 from datetime import UTC, datetime
 from io import StringIO
 import json
+from shutil import copytree
 from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
@@ -112,7 +113,7 @@ def test_live_generation_identity_is_reported_and_legacy_approvals_are_held(curr
         assert row["hold_reasons"] == ["unverified_snapshot"]
     stream = StringIO()
     with pytest.raises(ValueError, match="identified live approval"):
-        write_approval_export(snapshot, stream)
+        write_approval_export(snapshot, stream, active_output=current.parent)
     assert not stream.getvalue()
 
 
@@ -157,7 +158,10 @@ def test_failed_file_export_preserves_the_preceding_csv(
     snapshot = previous / "snapshot.json"
     output = tmp_path / "buyer-approval.csv"
     output.write_text("previous contents\n")
-    arguments = ["export-approval", "--snapshot", str(current / "snapshot.json"), "--output", str(output)]
+    arguments = [
+        "export-approval", "--snapshot", str(current / "snapshot.json"),
+        "--active-output", str(current.parent), "--output", str(output),
+    ]
     main(arguments)
     assert list(csv.DictReader(output.read_text().splitlines())) == [{
         "sku": "11111A", "review_week": "2024-12-30", "order_ready_quantity": "90",
@@ -208,10 +212,10 @@ def test_same_week_exports_reject_a_superseded_published_generation(tmp_path, cu
     current.symlink_to(active.relative_to(tmp_path))
     stream = StringIO()
     with pytest.raises(ValueError, match="superseded"):
-        write_approval_export(previous / "snapshot.json", stream)
+        write_approval_export(previous / "snapshot.json", stream, active_output=tmp_path)
     assert not stream.getvalue()
 
-    write_approval_export(tmp_path / "current" / "snapshot.json", stream)
+    write_approval_export(tmp_path / "current" / "snapshot.json", stream, active_output=tmp_path)
     assert next(csv.DictReader(stream.getvalue().splitlines()))["run_id"] == NEXT_RUN_ID
 
 
@@ -233,11 +237,59 @@ def test_same_week_export_rejects_a_detached_copy_of_the_superseded_snapshot(
     assert "Use the current build's snapshot.json." in result.err
 
 
+def test_same_week_export_rejects_a_complete_archived_build(tmp_path, current_time, published_build, capsys):
+    current, previous, active = published_build
+    archive = tmp_path / "archive"
+    copytree(previous.parent, archive / ".runs")
+    (archive / "current").symlink_to(current.readlink())
+    archived_snapshot = archive / "snapshot.json"
+    archived_snapshot.symlink_to("current/snapshot.json")
+    assert archived_snapshot.is_file()
+    replacement = tmp_path / ".next"
+    replacement.symlink_to(active.relative_to(tmp_path))
+    replacement.replace(current)
+
+    arguments = ["export-approval", "--snapshot", str(archived_snapshot)]
+    with pytest.raises(SystemExit) as failure:
+        main(arguments)
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out and "--active-output" in result.err
+
+    with pytest.raises(SystemExit) as failure:
+        main([*arguments, "--active-output", str(tmp_path)])
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out and "superseded" in result.err
+
+
+def test_api_holds_a_pinned_generation_when_replaced_same_week(tmp_path, current_time, published_build):
+    current, previous, active = published_build
+    item_url = "/v1/skus/11111a"
+    with TestClient(create_app(previous / "snapshot.json")) as client:
+        assert client.get(item_url).json()["order_ready_quantity"] == 90
+        replacement = tmp_path / ".next"
+        replacement.symlink_to(active.relative_to(tmp_path))
+        replacement.replace(current)
+
+        response = client.get(item_url)
+        assert response.status_code == 200
+        row = response.json()
+        assert row["order_status"] == "hold"
+        assert row["hold_reasons"] == ["superseded_snapshot"]
+        assert row["order_ready_quantity"] is None and row["order_quantity"] == 90
+        assert row["run_id"] == RUN_ID
+
+    with TestClient(create_app(current / "snapshot.json")) as client:
+        row = client.get(item_url).json()
+        assert row["run_id"] == NEXT_RUN_ID and row["order_ready_quantity"] == 90
+
+
 def test_export_cannot_replace_the_producer_lock(tmp_path, current_time, published_build):
     current, _, _ = published_build
     lock = tmp_path / ".build.lock"
     with pytest.raises(ValueError, match="outside the batch generation"):
-        write_approval_export(current / "snapshot.json", StringIO(), output=lock)
+        write_approval_export(current / "snapshot.json", StringIO(), active_output=tmp_path, output=lock)
     assert not lock.exists()
 
 
@@ -247,7 +299,9 @@ def test_generation_superseded_during_csv_staging_preserves_previous_export(tmp_
     output.write_text("previous contents\n")
     with ThreadPoolExecutor(max_workers=1) as executor:
         with FileLock(tmp_path / ".build.lock"):
-            pending = executor.submit(write_approval_export, current / "snapshot.json", StringIO(), output=output)
+            pending = executor.submit(
+                write_approval_export, current / "snapshot.json", StringIO(), active_output=tmp_path, output=output,
+            )
             deadline = monotonic() + 5
             while not any(tmp_path.glob(".approval-*/approval.csv")) and not pending.done() and monotonic() < deadline:
                 sleep(0.01)

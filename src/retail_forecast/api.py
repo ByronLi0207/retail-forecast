@@ -235,6 +235,19 @@ def _snapshot_revision(path: Path) -> tuple[int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
+def _current_generation(build_root: Path) -> Path | None:
+    current = build_root / "current"
+    if not current.is_symlink():
+        return None
+    try:
+        generation = current.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if generation.parent == build_root / ".runs" and generation.is_dir():
+        return generation
+    return None
+
+
 def _write_approval_rows(stream, summary, products):
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(APPROVAL_COLUMNS)
@@ -248,13 +261,16 @@ def _write_approval_rows(stream, summary, products):
     )
 
 
-def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path | None = None) -> None:
+def write_approval_export(
+    snapshot_path: Path, stream: TextIO, *, active_output: Path | None = None, output: Path | None = None,
+) -> None:
     """Validate a live generation and optionally replace an export file atomically."""
     source = snapshot_path.resolve(strict=True)
     if source.name != "snapshot.json" or source.parent.parent.name != ".runs":
         raise ValueError("Use the current build's snapshot.json. A standalone copy cannot be checked.")
-    build_root = source.parents[2]
-    current = build_root / "current"
+    if active_output is None:
+        raise ValueError(f"{snapshot_path}: Pass --active-output with the output directory used for the live run.")
+    build_root = active_output.resolve()
     producer_lock = build_root / ".build.lock"
 
     revision = _snapshot_revision(source)
@@ -271,10 +287,14 @@ def write_approval_export(snapshot_path: Path, stream: TextIO, *, output: Path |
     def verify_current():
         if not window.is_current():
             raise ValueError("A current live approval snapshot is required. Rerun with current sales and stock.")
-        if not current.is_symlink() or not current.is_dir():
-            raise ValueError("The active batch is unavailable. Export from the current build.")
-        if current.resolve() != source.parent or _snapshot_revision(source) != revision:
-            raise ValueError("The approval snapshot was superseded. Export from the current build.")
+        current = _current_generation(build_root)
+        if current is None:
+            raise ValueError(f"{active_output / 'current'}: Active batch unavailable. Check --active-output.")
+        if current != source.parent or _snapshot_revision(source) != revision:
+            raise ValueError(
+                f"{snapshot_path}: The approval snapshot was superseded. "
+                f"Export from {active_output / 'snapshot.json'}."
+            )
 
     verify_current()
     if output is None:
@@ -309,24 +329,25 @@ def create_app(snapshot_path: Path) -> FastAPI:
     )
 
     @lru_cache(maxsize=1)
-    def snapshot_for_revision(_revision):
-        return _read_snapshot(snapshot_path)
+    def snapshot_for_revision(source, _revision):
+        return _read_snapshot(source)
 
     def snapshot():
         try:
-            return snapshot_for_revision(_snapshot_revision(snapshot_path))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            source = snapshot_path.resolve(strict=True)
+            return source, *snapshot_for_revision(source, _snapshot_revision(source))
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             raise HTTPException(503, "Forecast snapshot unavailable. Run a complete batch build.") from exc
 
     @app.get("/healthz")
     def health():
-        summary, products = snapshot()
+        _, summary, products = snapshot()
         return {"status": "ready", "forecast_week": summary.forecast_week, "sku_count": len(products),
                 "run_id": summary.run_id}
 
     @app.get("/v1/skus", response_model=List[Product])
     def list_skus():
-        _, products = snapshot()
+        _, _, products = snapshot()
         return list(products.values())
 
     @app.get("/v1/skus/{sku}", response_model=Plan)
@@ -335,7 +356,7 @@ def create_app(snapshot_path: Path) -> FastAPI:
         on_hand: Optional[int] = Query(None, ge=0, le=MAX_ON_HAND_UNITS, description="Usable units at the forecast Monday review."),
         on_order: Optional[int] = Query(None, ge=0, le=MAX_INBOUND_UNITS, description="Units due after review and before the exclusive protection cutoff."),
     ):
-        summary, products = snapshot()
+        source, summary, products = snapshot()
         product = products.get(sku.strip().upper())
         if product is None:
             raise HTTPException(404, "SKU is outside the modeled cohort.")
@@ -345,6 +366,16 @@ def create_app(snapshot_path: Path) -> FastAPI:
         window = summary.approval_window()
         if window is not None and not window.is_current():
             result.update(held_order(*product.hold_reasons, "stale_snapshot"))
+        elif summary.run_id is not None:
+            generation = source.parent
+            if (
+                source.name != "snapshot.json"
+                or generation.name != f"run-{summary.run_id}"
+                or generation.parent.name != ".runs"
+            ):
+                result.update(held_order(*product.hold_reasons, "unverified_snapshot"))
+            elif _current_generation(generation.parent.parent) != generation:
+                result.update(held_order(*product.hold_reasons, "superseded_snapshot"))
         if on_hand is not None and on_order is not None:
             raw_quantity = order_quantity(product.target_stock, on_hand, on_order)
             if product.raw_order_quantity is not None:

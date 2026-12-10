@@ -370,7 +370,9 @@ def run_pipeline(
     availability = read_availability(availability_path) if availability_path else None
     live_availability = read_weekly_availability(live_availability_path) if live_availability_path else None
     dispositions = read_activity_dispositions(activity_dispositions_path) if activity_dispositions_path else None
-    constraints = read_ordering_constraints(ordering_constraints_path) if ordering_constraints_path else None
+    constraints = (
+        read_ordering_constraints(ordering_constraints_path, retain_locations=True) if ordering_constraints_path else None
+    )
     csv_inputs = {
         "inventory": provided, "inbound": inbound, "availability": availability, "live_availability": live_availability,
         "activity_dispositions": dispositions,
@@ -410,6 +412,22 @@ def run_pipeline(
                     raise ValueError(f"Live mode requires sales through the completed week before {expected_review.isoformat()}.")
                 window = approval_window(forecast_week, zone)
                 timing.update(business_timezone=zone.key, run_id=uuid4().hex, **window.fields())
+            unmatched_rules = []
+            ordering_warning = None
+            if constraints is not None:
+                known_skus = set(prepared.catalog["sku"]) | set(prepared.exclusions["sku"])
+                unknown = constraints.loc[~constraints["sku"].isin(known_skus), "sku"]
+                if not unknown.empty:
+                    location, lines = constraints.attrs["_csv_context"]
+                    first = unknown.index[0]
+                    ordering_warning = (
+                        f"{location}, line {lines[first]}, column 'sku': SKU {unknown[first]!r} is missing from sales. "
+                        "Match sales SKU codes, including leading zeros."
+                    )
+                    if window is not None:
+                        raise ValueError(ordering_warning)
+                    unmatched_rules = sorted(unknown)
+                _finish_csv(constraints)
             stock, stock_audit, unmatched, schedules = _stock_inputs(
                 prepared, provided, inbound, settings.lead_weeks, no_open_receipts, receipts_complete_as_of,
             )
@@ -469,6 +487,9 @@ def run_pipeline(
                     "adjusted_skus": int(plan["order_quantity"].ne(plan["raw_order_quantity"]).sum()),
                     "unused_skus": sorted(set(constraints["sku"]) - set(plan["sku"])),
                 }
+                if unmatched_rules:
+                    audit["ordering_constraints"]["unmatched_skus"] = unmatched_rules
+                    payload["summary"]["ordering_constraints_warning"] = ordering_warning
             if window is not None:
                 audit["order_review"]["buyer_settings"] = {
                     "planning_policy": settings.planning_policy,
