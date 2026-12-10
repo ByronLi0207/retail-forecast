@@ -80,6 +80,21 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
     assert input_hashes["inbound"] == hashlib.sha256(inbound.read_bytes()).hexdigest()
 
 
+def test_sales_only_cli_explains_stock_hold_and_points_to_forecasts(tmp_path, capsys):
+    sales = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    output = tmp_path / "build"
+
+    main(["run", "--weekly-sales", str(sales), "--output", str(output)])
+
+    messages = capsys.readouterr().out.splitlines()
+    assert f"0 test orders to review in {output / 'scenario_queue.csv'}." in messages
+    assert (
+        f"4 SKUs are on hold because no stock counts were supplied. "
+        f"See {output / 'forecasts.csv'} for unit forecasts."
+    ) in messages
+    assert (output / "forecasts.csv").is_file()
+
+
 def test_settings_rejected_before_public_download(tmp_path, monkeypatch):
     def forbid_download(_):
         pytest.fail("An invalid run must not attempt a download")

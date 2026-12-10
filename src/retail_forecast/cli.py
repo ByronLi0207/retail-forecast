@@ -120,8 +120,13 @@ def main(argv=None):
         print(f"{eligible} test {order} to review in {output / 'scenario_queue.csv'}.")
     held = summary["held_skus"]
     if held:
-        subject = "SKU needs" if held == 1 else "SKUs need"
-        print(f"{held} {subject} a check. See {output / 'purchase_plan.csv'} for hold reasons.")
+        if arguments.weekly_sales is not None and arguments.inventory is None:
+            subject = "SKU is" if held == 1 else "SKUs are"
+            print(f"{held} {subject} on hold because no stock counts were supplied. "
+                  f"See {output / 'forecasts.csv'} for unit forecasts.")
+        else:
+            subject = "SKU needs" if held == 1 else "SKUs need"
+            print(f"{held} {subject} a check. See {output / 'purchase_plan.csv'} for hold reasons.")
     pre_arrival_risks = summary["pre_arrival_risk_skus"]
     if pre_arrival_risks:
         label = "SKU" if pre_arrival_risks == 1 else "SKUs"
