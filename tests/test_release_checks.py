@@ -36,6 +36,8 @@ def test_approval_check_matches_only_positive_rows_to_the_correct_queue(run_mode
                 "protection_calibration_weeks": 8, "hold_reasons": [], "order_quantity": 7,
                 "order_status": "scenario_ready" if historical else "ready_for_approval",
                 "order_ready_quantity": None if historical else 7, "scenario_quantity": 7 if historical else None,
+                "first_shortage_week": "2024-12-30", "next_receipt_week": "2025-01-06",
+                "shortage_units": 3, "receipt_risk": "shortage_before_receipt",
             },
         ],
     }
@@ -45,7 +47,11 @@ def test_approval_check_matches_only_positive_rows_to_the_correct_queue(run_mode
         "scenario_quantity": None,
     })
     ready, scenarios = approval_rows(snapshot)
-    record = {"sku": "A", "review_week": "2024-12-30"}
+    record = {
+        "sku": "A", "review_week": "2024-12-30",
+        "first_shortage_week": "2024-12-30", "next_receipt_week": "2025-01-06",
+        "shortage_units": "3", "receipt_risk": "shortage_before_receipt",
+    }
     assert ready == ([] if historical else [{
         **record, "order_ready_quantity": 7, "approval_expires_at": "2025-01-06T00:00:00Z", "run_id": "a" * 32,
     }])

@@ -16,7 +16,7 @@ In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inboun
 
 ### Reproduce the dated pilot
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or 3.12, run this example from the repository root. It uses the included synthetic CSVs and runs offline once dependencies are installed. The historical scenario queue contains `PANTRY-LG,2024-12-30,361`. The live approval queue is empty.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or 3.12, run this example from the repository root. It uses the included synthetic CSVs and runs offline once dependencies are installed. The historical scenario queue contains a 361-unit suggestion for PANTRY-LG on 2024-12-30. The live approval queue is empty.
 
 ```sh
 uv run --locked retail-forecast run \

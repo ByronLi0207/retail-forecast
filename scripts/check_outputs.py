@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 import pandas as pd
 
 from retail_forecast.api import create_app
-from retail_forecast.approval import APPROVAL_COLUMNS, approval_window, business_zone
+from retail_forecast.approval import APPROVAL_COLUMNS, RECEIPT_RISK_COLUMNS, SCENARIO_COLUMNS, approval_window, business_zone
 from retail_forecast.inventory import apply_order_constraints
 
 
@@ -57,6 +57,10 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def receipt_risk_cells(item):
+    return {column: "" if item[column] is None else str(item[column]) for column in RECEIPT_RISK_COLUMNS}
+
+
 def approval_rows(snapshot):
     ready_rows = []
     scenario_rows = []
@@ -99,7 +103,7 @@ def approval_rows(snapshot):
             assert status == "no_order" and ready is None and scenario is None
             continue
         assert indicative > 0
-        record = {"sku": item["sku"], "review_week": summary["forecast_week"]}
+        record = {"sku": item["sku"], "review_week": summary["forecast_week"], **receipt_risk_cells(item)}
         if mode == "historical":
             assert status == "scenario_ready" and ready is None and scenario == indicative
             scenario_rows.append({**record, "scenario_quantity": scenario})
@@ -119,11 +123,12 @@ def main(directory: Path) -> None:
     audit = read_json(directory / "run_audit.json")
     panel = pd.read_parquet(directory / "weekly_sales.parquet")
     backtest = pd.read_parquet(directory / "backtest.parquet")
-    plan = pd.read_csv(directory / "purchase_plan.csv", dtype={"sku": "string"}, keep_default_na=False)
+    plan_types = {column: "string" for column in ("sku", *RECEIPT_RISK_COLUMNS)}
+    plan = pd.read_csv(directory / "purchase_plan.csv", dtype=plan_types, keep_default_na=False)
     exclusions = pd.read_csv(directory / "cohort_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
     stock_exclusions = pd.read_csv(directory / "stock_exclusions.csv", dtype={"sku": "string"}, keep_default_na=False)
-    ready = pd.read_csv(directory / "order_ready.csv", dtype={"sku": "string"}, keep_default_na=False)
-    scenarios = pd.read_csv(directory / "scenario_queue.csv", dtype={"sku": "string"}, keep_default_na=False)
+    ready = pd.read_csv(directory / "order_ready.csv", dtype=plan_types, keep_default_na=False)
+    scenarios = pd.read_csv(directory / "scenario_queue.csv", dtype=plan_types, keep_default_na=False)
     forecasts = pd.read_csv(directory / "forecasts.csv")
     metrics = pd.read_csv(directory / "metrics.csv")
     policies = pd.read_csv(directory / "policy_frontier.csv")
@@ -169,7 +174,7 @@ def main(directory: Path) -> None:
         ]
     assert plan["order_quantity"].eq(expected_orders).all(), "Purchase plan has an incorrect order quantity."
     assert list(ready.columns) == list(APPROVAL_COLUMNS)
-    assert list(scenarios.columns) == ["sku", "review_week", "scenario_quantity"]
+    assert list(scenarios.columns) == list(SCENARIO_COLUMNS)
     assert audit["order_review"]["run_mode"] == summary["run_mode"]
     for key in ("business_timezone", "approval_starts_at", "approval_expires_at", "availability_window_weeks",
                 "run_id", "pre_arrival_risk_skus"):
@@ -204,7 +209,22 @@ def main(directory: Path) -> None:
         assert all(review_week < row["due_week"] < cutoff and row["units"] > 0 for row in eligible)
         assert all(row["due_week"] >= cutoff and row["units"] > 0 for row in later)
         last_arrival = max((row["due_week"] for row in eligible + later), default=review_week)
-        assert all(review_week <= week < min(cutoff, last_arrival) for week in item["pre_arrival_shortage_weeks"])
+        pre_arrival = item["pre_arrival_shortage_weeks"]
+        assert all(review_week <= week < min(cutoff, last_arrival) for week in pre_arrival)
+        first = item["first_shortage_week"]
+        if first is None:
+            assert not pre_arrival and all(item[column] is None for column in RECEIPT_RISK_COLUMNS)
+        else:
+            assert item["inventory_source"] == "provided" and review_week <= first < cutoff
+            receipt = min((row["due_week"] for row in eligible + later if row["due_week"] > first), default=None)
+            assert item["next_receipt_week"] == receipt
+            assert type(item["shortage_units"]) is int and item["shortage_units"] > 0
+            if receipt is None:
+                assert not pre_arrival and item["receipt_risk"] == "shortage_no_receipt"
+            else:
+                assert pre_arrival and pre_arrival[0] == first and item["receipt_risk"] == "shortage_before_receipt"
+        for field, cell in receipt_risk_cells(item).items():
+            assert purchase_details.at[item["sku"], field] == cell
         for field in ("qualifying_receipts", "later_receipts", "pre_arrival_shortage_weeks", "activity_disposition"):
             assert json.loads(purchase_details.at[item["sku"], field]) == item[field]
     expected_ready, expected_scenarios = approval_rows(snapshot)

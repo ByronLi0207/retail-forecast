@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from retail_forecast.data import (
-    FIELDS, clean_invoice_lines, prepare_data, read_availability, read_weekly_sales, read_workbook,
+    FIELDS, clean_invoice_lines, prepare_data, read_availability, read_inbound, read_weekly_sales, read_workbook,
 )
 from retail_forecast.pipeline import read_inventory
 
@@ -83,6 +83,40 @@ def test_inventory_is_integer_unique_and_normalized(tmp_path):
     path.write_text("sku,as_of,on_hand\n12345,2020-01-06,2.3\n")
     with pytest.raises(ValueError, match="whole units"):
         read_inventory(path)
+
+
+@pytest.mark.parametrize(("reader", "date_column", "quantity_column"), [
+    (read_inventory, "as_of", "on_hand"),
+    (read_inbound, "due_week", "units"),
+])
+def test_stock_and_receipt_readers_accept_warehouse_exports(tmp_path, reader, date_column, quantity_column):
+    path = tmp_path / "warehouse-export.csv"
+    path.write_bytes((
+        f" Warehouse , {quantity_column.upper()} , SKU , {date_column.upper()} \r\n"
+        '\r\n  \r\n"North, loading dock","1,250", sku-a ,2024-12-30\r\n'
+    ).encode("utf-8-sig"))
+
+    assert reader(path).to_dict("records") == [
+        {"sku": "SKU-A", date_column: pd.Timestamp("2024-12-30"), quantity_column: 1250},
+    ]
+
+
+@pytest.mark.parametrize(("reader", "filename", "header", "row", "match"), [
+    (read_inventory, "dated-stock.csv", "sku,as_of,on_hand", "SKU-B,2024-12-30,",
+     r"dated-stock\.csv\), line 5, column 'on_hand':.*Fill in blank counts"),
+    (read_inbound, "open-receipts.csv", "sku,due_week,units", 'SKU-B,2024-12-30,"1,25"',
+     r"open-receipts\.csv\), line 5, column 'units':.*correctly grouped thousands"),
+    (read_inbound, "open-receipts.csv", "sku,due_week,units", "SKU-B,2024-12-31,0",
+     r"open-receipts\.csv\), line 5, column 'due_week': Use a Monday in YYYY-MM-DD format"),
+])
+def test_stock_and_receipt_errors_locate_bad_cells(tmp_path, reader, filename, header, row, match):
+    path = tmp_path / filename
+    path.write_bytes((
+        f'{header},warehouse\r\nSKU-A,2024-12-30,1250,"North\r\nloading dock"\r\n\r\n{row},North\r\n'
+    ).encode("utf-8-sig"))
+
+    with pytest.raises(ValueError, match=match):
+        reader(path)
 
 
 def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):

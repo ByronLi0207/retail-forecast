@@ -10,7 +10,10 @@ import pytest
 from retail_forecast.api import create_app
 from retail_forecast.approval import approval_window, business_zone
 from retail_forecast.cli import main
-from retail_forecast.pipeline import RunSettings, run_pipeline
+from retail_forecast.pipeline import RunSettings, _receipt_timing, run_pipeline
+
+
+RISK_COLUMNS = ("first_shortage_week", "next_receipt_week", "shortage_units", "receipt_risk")
 
 
 def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monkeypatch):
@@ -67,7 +70,7 @@ def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monke
     assert (output / "index.html").resolve().parent == (output / "current").resolve()
     assert not (output / "executive-summary.pdf").exists()
     assert (output / "order_ready.csv").read_text().splitlines() == [
-        "sku,review_week,order_ready_quantity,approval_expires_at,run_id"
+        "sku,review_week,order_ready_quantity,approval_expires_at,run_id," + ",".join(RISK_COLUMNS)
     ]
     audit = json.loads((output / "run_audit.json").read_text())
     assert "weekly_csv_sha256" not in audit
@@ -162,6 +165,8 @@ def test_positive_approval_queue_excludes_assumed_and_unmatched_rows(tmp_path):
     assert list(csv.DictReader((output / "order_ready.csv").open())) == []
     assert list(csv.DictReader((output / "scenario_queue.csv").open())) == [{
         "sku": "PANTRY-LG", "review_week": "2024-12-30", "scenario_quantity": str(plan["order_quantity"]),
+        "first_shortage_week": "2024-12-30", "next_receipt_week": "",
+        "shortage_units": str(plan["shortage_units"]), "receipt_risk": "shortage_no_receipt",
     }]
     assert list(csv.DictReader((output / "stock_exclusions.csv").open())) == [{
         "sku": "OUTSIDE", "source": "inventory", "week": "2024-12-30", "reason": "not_in_sales", "units": "12",
@@ -302,6 +307,12 @@ def test_fresh_live_date_uses_shared_approval_and_stale_snapshot_holds(tmp_path,
     row = next(csv.DictReader((output / "order_ready.csv").open()))
     assert row["sku"] == "PANTRY-LG" and int(row["order_ready_quantity"]) > 0
     assert row["approval_expires_at"] == "2025-01-06T07:00:00Z"
+    with (output / "purchase_plan.csv").open(newline="") as stream:
+        purchase = next(item for item in csv.DictReader(stream) if item["sku"] == row["sku"])
+    assert {column: row[column] for column in RISK_COLUMNS} == {column: purchase[column] for column in RISK_COLUMNS}
+    assert row["first_shortage_week"] == json.loads(purchase["pre_arrival_shortage_weeks"])[0] == "2024-12-30"
+    assert row["next_receipt_week"] == "2025-01-06"
+    assert int(row["shortage_units"]) > 0 and row["receipt_risk"] == "shortage_before_receipt"
     assert list(csv.DictReader((output / "scenario_queue.csv").open())) == []
     with TestClient(create_app(output / "snapshot.json")) as client:
         saved = client.get("/v1/skus/PANTRY-LG").json()
@@ -406,6 +417,52 @@ def test_dated_receipts_flag_projected_shortage_even_with_no_order_needed(tmp_pa
     assert item["qualifying_receipts"] == [{"due_week": "2025-01-06", "units": 1000}]
     assert item["later_receipts"] == [{"due_week": "2025-01-13", "units": 5}]
     assert item["pre_arrival_shortage_weeks"] == ["2024-12-30"]
+
+
+def test_approval_example_uses_weekly_forecast_gap_and_next_dated_receipt(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = tmp_path / "build"
+    run_pipeline(
+        output, tmp_path / "cache", RunSettings(planning_policy="buffered_baseline", service_quantile=0.90),
+        weekly_sales_path=examples / "weekly_sales.csv", inventory_path=examples / "approval_inventory.csv",
+        inbound_path=examples / "inbound.csv", receipts_complete_as_of=date(2024, 12, 30),
+    )
+    # The last four weeks of PANTRY-LG sold 94, 80, 97 and 91 units.
+    # Their mean is 90.5. Twelve on hand leave 78.5 unmet, or 79 whole units.
+    # PANTRY-SM averaged (34 + 32 + 30 + 28) / 4 = 31 with 16 on hand.
+    expected = {
+        "PANTRY-LG": ("2024-12-30", "2025-01-06", "79", "shortage_before_receipt"),
+        "PANTRY-SM": ("2024-12-30", "", "15", "shortage_no_receipt"),
+    }
+    with (output / "scenario_queue.csv").open(newline="") as stream:
+        assert {row["sku"]: tuple(row[column] for column in RISK_COLUMNS) for row in csv.DictReader(stream)} == expected
+    with (output / "purchase_plan.csv").open(newline="") as stream:
+        purchase = {row["sku"]: row for row in csv.DictReader(stream)}
+    for sku, risk in expected.items():
+        assert tuple(purchase[sku][column] for column in RISK_COLUMNS) == risk
+    assert json.loads(purchase["PANTRY-LG"]["pre_arrival_shortage_weeks"])[0] == expected["PANTRY-LG"][0]
+    assert json.loads(purchase["PANTRY-SM"]["pre_arrival_shortage_weeks"]) == []
+
+
+def test_shortage_uses_same_week_receipts_then_looks_for_the_next_receipt():
+    receipts = [
+        {"due_week": "2025-01-06", "units": 2},
+        {"due_week": "2025-01-20", "units": 8},
+        {"due_week": "2025-01-27", "units": 9},
+    ]
+    result = _receipt_timing(receipts, "2024-12-30", "2025-01-13", 16, 10.5)
+    # Week one leaves 5.5 units. The 2-unit receipt leaves 7.5 available in week two.
+    assert tuple(result[column] for column in RISK_COLUMNS) == (
+        "2025-01-06", "2025-01-20", 3, "shortage_before_receipt",
+    )
+    assert result["pre_arrival_shortage_weeks"] == ["2025-01-06"]
+
+    result = _receipt_timing(receipts[:1], "2024-12-30", "2025-01-13", 16, 10.5)
+    assert tuple(result[column] for column in RISK_COLUMNS) == ("2025-01-06", None, 3, "shortage_no_receipt")
+    assert result["pre_arrival_shortage_weeks"] == []
+
+    result = _receipt_timing(receipts, "2024-12-30", "2025-01-13", 19, 10.5)
+    assert tuple(result[column] for column in RISK_COLUMNS) == (None, None, None, None)
 
 
 def test_dated_activity_disposition_preserves_the_flag_and_other_holds(tmp_path, monkeypatch):

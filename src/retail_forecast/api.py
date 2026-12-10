@@ -15,7 +15,10 @@ from filelock import FileLock
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import __version__
-from .approval import APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, approval_window, assess_order, business_zone, held_order
+from .approval import (
+    APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, RECEIPT_RISK_COLUMNS, approval_window, assess_order, business_zone,
+    held_order,
+)
 from .data import MAX_INBOUND_UNITS, MAX_ON_HAND_UNITS
 from .inventory import apply_order_constraints, order_quantity
 
@@ -128,6 +131,11 @@ class Plan(Product):
     qualifying_receipts: list[DatedReceipt] = Field(default_factory=list)
     later_receipts: list[DatedReceipt] = Field(default_factory=list)
     pre_arrival_shortage_weeks: list[str] = Field(default_factory=list)
+    # The stored fields are for the approval CSV.
+    first_shortage_week: Optional[str] = Field(default=None, exclude=True)
+    next_receipt_week: Optional[str] = Field(default=None, exclude=True)
+    shortage_units: Optional[int] = Field(default=None, gt=0, exclude=True)
+    receipt_risk: Optional[Literal["shortage_before_receipt", "shortage_no_receipt"]] = Field(default=None, exclude=True)
     last_sale_week: Optional[str] = None
     zero_sales_weeks: Optional[int] = None
     review_required: Optional[bool] = None
@@ -234,6 +242,7 @@ def _write_approval_rows(stream, summary, products):
         (
             product.sku, summary.forecast_week, product.order_ready_quantity,
             summary.approval_expires_at, summary.run_id,
+            *(getattr(product, column) for column in RECEIPT_RISK_COLUMNS),
         )
         for product in products.values() if product.order_status == "ready_for_approval"
     )

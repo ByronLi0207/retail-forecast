@@ -96,6 +96,8 @@ def test_supplier_quantities_flow_through_the_cli_queue_and_api(tmp_path):
     with (output / "scenario_queue.csv").open(newline="", encoding="utf-8") as stream:
         assert list(csv.DictReader(stream)) == [{
             "sku": "PANTRY-LG", "review_week": "2024-12-30", "scenario_quantity": str(quantity),
+            "first_shortage_week": "2024-12-30", "next_receipt_week": "2025-01-06",
+            "shortage_units": "79", "receipt_risk": "shortage_before_receipt",
         }]
     audit = json.loads((output / "run_audit.json").read_text(encoding="utf-8"))
     assert audit["pilot_input_sha256"]["ordering_constraints"] == hashlib.sha256(terms.read_bytes()).hexdigest()

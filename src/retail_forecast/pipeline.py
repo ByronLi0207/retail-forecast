@@ -14,7 +14,7 @@ import pandas as pd
 
 from . import __version__
 from .approval import (
-    APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, MIN_PROTECTION_ORIGINS,
+    APPROVAL_COLUMNS, LIVE_AVAILABILITY_WEEKS, MIN_PROTECTION_ORIGINS, RECEIPT_RISK_COLUMNS, SCENARIO_COLUMNS,
     approval_window, assess_order, business_zone, current_review_week,
 )
 from .dashboard import write_dashboard
@@ -172,17 +172,34 @@ def _receipt_timing(receipts, review_week, protection_end, on_hand, point):
     qualifying = [receipt for receipt in receipts if receipt["due_week"] < protection_end]
     later = [receipt for receipt in receipts if receipt["due_week"] >= protection_end]
     shortage_weeks = []
-    if receipts:
+    first_shortage_week = next_receipt_week = shortage_units = receipt_risk = None
+    if on_hand is not None:
         arrivals = {receipt["due_week"]: receipt["units"] for receipt in qualifying}
         next_week = date.fromisoformat(review_week)
-        last_arrival = receipts[-1]["due_week"]
-        while (week := next_week.isoformat()) < min(protection_end, last_arrival):
+        last_arrival = receipts[-1]["due_week"] if receipts else None
+        while (week := next_week.isoformat()) < protection_end:
             available = on_hand + arrivals.get(week, 0)
             if available < point:
-                shortage_weeks.append(week)
+                if last_arrival is not None and week < last_arrival:
+                    shortage_weeks.append(week)
+                if first_shortage_week is None:
+                    first_shortage_week = week
+                    shortage_units = math.ceil(point - available)
+                    next_receipt_week = next(
+                        (receipt["due_week"] for receipt in receipts if receipt["due_week"] > week), None,
+                    )
+                    receipt_risk = "shortage_before_receipt" if next_receipt_week else "shortage_no_receipt"
             on_hand = max(0, available - point)
             next_week += timedelta(weeks=1)
-    return {"qualifying_receipts": qualifying, "later_receipts": later, "pre_arrival_shortage_weeks": shortage_weeks}
+    return {
+        "qualifying_receipts": qualifying,
+        "later_receipts": later,
+        "pre_arrival_shortage_weeks": shortage_weeks,
+        "first_shortage_week": first_shortage_week,
+        "next_receipt_week": next_receipt_week,
+        "shortage_units": shortage_units,
+        "receipt_risk": receipt_risk,
+    }
 
 
 def _attach_review(prepared, forecast, inventory, stock, stock_audit, schedules, run_mode, recent_availability, dispositions):
@@ -226,12 +243,14 @@ def _attach_review(prepared, forecast, inventory, stock, stock_audit, schedules,
         [
             _receipt_timing(
                 schedules.get(row.sku, []), inventory.settings["current_week"],
-                stock_audit["protection_end_exclusive"], row.on_hand, evidence.at[row.sku, "point"],
+                stock_audit["protection_end_exclusive"],
+                row.on_hand if row.inventory_source == "provided" else None, evidence.at[row.sku, "point"],
             )
             for row in plan.itertuples(index=False)
         ],
         index=plan.index,
     )
+    timing["shortage_units"] = pd.array(timing["shortage_units"], dtype="Int64")
     decisions = [
         assess_order(
             run_mode=run_mode, review_week=inventory.settings["current_week"], quantity=row.order_quantity,
@@ -469,7 +488,7 @@ def run_pipeline(
                 stage / "purchase_plan.csv", index=False,
             )
             ready.to_csv(stage / "order_ready.csv", columns=APPROVAL_COLUMNS, index=False)
-            scenario.to_csv(stage / "scenario_queue.csv", index=False)
+            scenario.to_csv(stage / "scenario_queue.csv", columns=SCENARIO_COLUMNS, index=False)
             unmatched.to_csv(stage / "stock_exclusions.csv", index=False)
             prepared.exclusions.to_csv(stage / "cohort_exclusions.csv", index=False)
             _write_json(stage / "run_audit.json", audit)
@@ -486,6 +505,6 @@ def run_pipeline(
 
 
 def _queue(plan: pd.DataFrame, column: str, review_week: str) -> pd.DataFrame:
-    result = plan.loc[plan[column].gt(0), ["sku", column]].copy()
+    result = plan.loc[plan[column].gt(0), ["sku", column, *RECEIPT_RISK_COLUMNS]].copy()
     result.insert(1, "review_week", review_week)
     return result

@@ -81,6 +81,32 @@ Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complet
 
 Check `hold_reasons` in `purchase_plan.csv` when a SKU is held. `pre_arrival_shortage_weeks` lists projected shortages before dated receipts arrive.
 
+## Shortage risk in approval CSVs
+
+Run from the root of the cloned repository. This example uses synthetic stock and receipts. The risk columns match `purchase_plan.csv` in both queues and the checked live export.
+
+```sh
+uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv \
+  --inventory examples/approval_inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --planning-method buffered-mean \
+  --service-quantile 0.90 --output build-approval
+```
+
+```text
+Historical run for the week of 2024-12-30.
+2 test orders to review in build-approval/scenario_queue.csv.
+2 SKUs need a check. See build-approval/purchase_plan.csv for hold reasons.
+Open build-approval/index.html for the dashboard.
+```
+
+The gap is rounded up to whole units. The receipt is the first one due after the shortage week, even if it falls outside the protection window. The four cells are blank when no shortage is projected.
+
+```csv
+sku,review_week,scenario_quantity,first_shortage_week,next_receipt_week,shortage_units,receipt_risk
+PANTRY-LG,2024-12-30,361,2024-12-30,2025-01-06,79,shortage_before_receipt
+PANTRY-SM,2024-12-30,60,2024-12-30,,15,shortage_no_receipt
+```
+
 ## How it works
 
 Four forecasting models (seasonal naive, a trailing four-week mean, exponential smoothing and gradient boosting) are scored on a rolling test over the most recent weeks. Prediction intervals come from the errors made in that test, pooled by demand segment. The order quantity covers the lead time and review period at the chosen service quantile, less stock on hand and receipts that arrive in time. The replay then runs each policy over the test weeks and counts holding cost and unmet sales. The exact rules are in [METHODOLOGY.md](METHODOLOGY.md).

@@ -162,6 +162,7 @@ def test_failed_file_export_preserves_the_preceding_csv(
     assert list(csv.DictReader(output.read_text().splitlines())) == [{
         "sku": "11111A", "review_week": "2024-12-30", "order_ready_quantity": "90",
         "approval_expires_at": "2025-01-06T00:00:00Z", "run_id": RUN_ID,
+        "first_shortage_week": "", "next_receipt_week": "", "shortage_units": "", "receipt_risk": "",
     }]
     assert not capsys.readouterr().out
     original = output.read_bytes()

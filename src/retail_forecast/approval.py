@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MIN_PROTECTION_ORIGINS = 4
 LIVE_AVAILABILITY_WEEKS = 4
-APPROVAL_COLUMNS = ("sku", "review_week", "order_ready_quantity", "approval_expires_at", "run_id")
+RECEIPT_RISK_COLUMNS = ("first_shortage_week", "next_receipt_week", "shortage_units", "receipt_risk")
+APPROVAL_COLUMNS = ("sku", "review_week", "order_ready_quantity", "approval_expires_at", "run_id", *RECEIPT_RISK_COLUMNS)
+SCENARIO_COLUMNS = ("sku", "review_week", "scenario_quantity", *RECEIPT_RISK_COLUMNS)
 
 
 def current_time() -> datetime:
