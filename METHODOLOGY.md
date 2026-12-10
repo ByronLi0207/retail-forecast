@@ -165,7 +165,7 @@ over the two earlier blocks. It holds both cost rates fixed and
 ranks the two policy families and six quantiles by total cost, then unmet
 units, lower quantile and policy code. Freeze the selected development
 candidate, comparator and decision rules before a genuinely unseen later
-block. The [calendar comparison](deliverables/calendar-block-validation.json)
+block. The [calendar comparison](results/calendar-block-validation.json)
 can be regenerated with `uv run --locked python scripts/validate_calendar_blocks.py`.
 
 The prospective script freezes the cohort, model selection and evaluation dates
@@ -185,7 +185,7 @@ loss using settled windows, simulated unmet sales units, modeled cost and
 decisions against the frozen thresholds. Paired weekly cost and unmet-unit
 differences describe the evaluated weeks. The checked-in exercise uses
 synthetic sales, availability, opening stock and receipts.
-Use the procedure in the [analyst runbook](deliverables/RUNBOOK.md#freeze-and-evaluate-an-unseen-retailer-block).
+Use the procedure in the [analyst runbook](docs/runbook.md#freeze-and-evaluate-an-unseen-retailer-block).
 
 For a dated inventory input, usable stock is recorded after receipts already
 due at the forecast Monday review. Outstanding receipts count as position

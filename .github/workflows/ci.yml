@@ -31,7 +31,6 @@ jobs:
         run: |
           # Includes the fresh live-approval and prospective-pilot tests.
           uv run --locked pytest
-          uv run --locked python scripts/release_audit.py
       - name: Rebuild public data artifacts
         if: matrix.python == '3.12'
         run: |

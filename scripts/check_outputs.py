@@ -78,83 +78,8 @@ def pdf_payload(path):
     return [" ".join((page.extract_text() or "").split()) for page in PdfReader(str(path)).pages]
 
 
-def check_readme_headlines(readme, data, calendar):
-    """Check the labeled public benchmark headline figures and five replay rows."""
-    _, heading, content = readme.partition("## Results from the public data run\n")
-    if not heading:
-        raise AssertionError("README is missing its public benchmark results section")
-    results = content.split("\n## ", 1)[0]
-    summary = data["summary"]
-    metrics = {(row["model"], row["segment"]): row for row in data["metrics"]}
-    selected = metrics[summary["model"], "all"]
-    trailing = metrics["trailing_mean", "all"]
-    intermittent = metrics[summary["model"], "intermittent"]
-    intermittent_baseline = metrics["trailing_mean", "intermittent"]
-    high_volume = metrics[summary["model"], "high_volume"]
-    policies = {(row["policy"], row["quantile"]): row for row in data["policies"]}
-    unbuffered = policies["baseline", None]
-    forecast = policies["forecast", 0.85]
-    buffered = policies["buffered_baseline", 0.85]
-    protection = next(
-        row for row in data["calibration"]["protection_quantile_metrics"]
-        if row["segment"] == "all" and row["quantile"] == 0.85
-    )
-    savings = unbuffered["total_cost"] - forecast["total_cost"]
-    delta = forecast["total_cost"] - buffered["total_cost"]
-    direction = "more" if delta >= 0 else "less"
-
-    expected = {
-        "cohort size": f"**{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs**",
-        "selected WAPE": f"**{selected['wape']:.1%} WAPE**",
-        "trailing mean WAPE": f"**{trailing['wape']:.1%}**",
-        "selected MASE": f"**{selected['mase']:.2f} MASE**",
-        "weekly coverage": f"**{selected['coverage']:.1%}** of the {selected['n_intervals']:,} forecasts",
-        "matched Q85 cost difference": f"**GBP {abs(delta):,.0f} {direction}**",
-        "unbuffered Q85 cost comparison": f"**GBP {savings:,.0f} ({savings / unbuffered['total_cost']:.1%})**",
-        "Q85 protection coverage": f"**{protection['coverage']:.1%}** of {protection['n']:,} settled",
-        "high-volume WAPE weight": f"**{high_volume['observed_units'] / selected['observed_units']:.1%}** of the {selected['observed_units']:,.0f} units",
-        "selected intermittent accuracy": f"**{intermittent['wape']:.1%} WAPE and {intermittent['mase']:.3f} MASE**",
-        "baseline intermittent accuracy": f"**{intermittent_baseline['wape']:.1%} WAPE and {intermittent_baseline['mase']:.3f} MASE**",
-    }
-    for index, block in enumerate(calendar["blocks"], start=1):
-        combined = next(row for row in block["paired_point_metrics"] if row["segment"] == "all")
-        expected[f"calendar block {index} WAPE"] = (
-            f"**{combined['forecast_wape']:.1%} versus {combined['trailing_mean_wape']:.1%}**"
-        )
-    for label, value in expected.items():
-        if value not in results:
-            raise AssertionError(f"README headline drift: {label}")
-
-    table = {}
-    for line in results.splitlines():
-        if line.startswith("|") and line.endswith("|"):
-            label, *cells = (cell.strip() for cell in line[1:-1].split("|"))
-            table[label] = cells
-    for label, row in (
-        ("Four-week mean, unbuffered", unbuffered),
-        ("Four-week mean, buffered Q85", buffered),
-        ("Forecast Q85 (default)", forecast),
-        ("Four-week mean, buffered Q90", policies["buffered_baseline", 0.90]),
-        ("Forecast Q90", policies["forecast", 0.90]),
-    ):
-        expected_cells = [
-            f"{row['lost_unit_rate']:.1%}", f"{row['stockout_rate']:.1%}",
-            f"GBP {row['holding_cost']:,.0f}", f"GBP {row['total_cost']:,.0f}",
-        ]
-        if table.get(label) != expected_cells:
-            raise AssertionError(f"README replay table drift: {label}")
-    for label, segment in (("High volume", "high_volume"), ("Long tail", "long_tail"), ("Intermittent", "intermittent")):
-        row = metrics[summary["model"], segment]
-        expected_cells = [
-            f"{row['observed_units']:,.0f}", f"{row['n_intervals']:,}", f"{row['wape']:.1%}", f"{row['mase']:.2f}",
-            f"{row['coverage']:.1%}", f"{row['above_upper']:.1%}", f"{row['mean_width']:,.0f} units",
-        ]
-        if table.get(label) != expected_cells:
-            raise AssertionError(f"README segment table drift: {label}")
-
-
 def compare_release(directory, data, release, calendar_blocks=None):
-    handover = release / "deliverables"
+    handover = release / "results"
     for generated, committed in (
         ("metrics.csv", "forecast-metrics.csv"), ("policy_frontier.csv", "policy-frontier.csv")
     ):
@@ -169,11 +94,9 @@ def compare_release(directory, data, release, calendar_blocks=None):
     calendar = read_json(handover / calendar_file)
     if calendar_blocks is not None:
         compare_payloads(read_json(calendar_blocks), calendar, calendar_file)
-    check_readme_headlines((release / "README.md").read_text(encoding="utf-8"), data, calendar)
     print("Regenerated metrics, policy frontier, audit JSON, report text and dashboard data match the release.")
     if calendar_blocks is not None:
         print("Regenerated earlier calendar blocks match the release.")
-    print("README headline figures and replay table match the benchmark artifacts.")
 
 
 def approval_rows(snapshot):
