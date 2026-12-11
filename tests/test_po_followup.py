@@ -143,6 +143,55 @@ def test_dated_gaps_match_only_the_next_arrival_day_even_in_the_same_week(tmp_pa
         ("Shop2", "2026-12-08", "", "", "Check PO ledger", "6"),
     ]
     assert "Next booked receipt date" in output.with_suffix(".batch.txt").read_text(encoding="utf-8")
+    assert "Shortage (EA) covers the first affected week and stops before the next receipt." in (
+        output.with_suffix(".batch.txt").read_text(encoding="utf-8")
+    )
+
+
+def test_dated_followup_accepts_erp_branch_code_and_open_qty(tmp_path):
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text(
+        PLAN_HEADER.rstrip() + ",First shortage date\n"
+        "003-000124,003,000124,2026-12-07,2026-12-07,12,2026-12-09,2026-12-07\n",
+        encoding="utf-8-sig",
+    )
+    ledger = tmp_path / "open-pos.csv"
+    ledger.write_bytes(
+        ('Branch Code,Item No,PO Number,Vendor Code,Expected Date,Open Qty,Note,\r\n'
+         '003,000124,00008120,00120,2026/12/09,"1,248",,\r\n'
+         '003,000124,00008131,00120,2026/12/09,24,,\r\n'
+         '003,000124,00008142,00120,2026/12/23,48,,\r\n').encode("utf-8-sig")
+    )
+    output = tmp_path / "followup.csv"
+    assert write_po_followup(plan, ledger, output) == (2, 0)
+    _, rows = read_table(output)
+    assert [(row["Store"], row["Item number"], row["Supplier"], row["PO number"], row["Open (EA)"],
+             row["Shortage (EA)"]) for row in rows] == [
+        ("003", "000124", "00120", "00008120", "1248", "12"),
+        ("003", "000124", "00120", "00008131", "24", ""),
+    ]
+
+
+def test_ledger_header_error_includes_the_required_arrival_column(tmp_path):
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text("SKU,Review week\n", encoding="utf-8")
+    ledger = tmp_path / "open-pos.csv"
+    ledger.write_text("Location,ItemNo,PONumber,VendorCode,Arrival,Quantity\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Expected columns: StoreCode, ItemNo, PONumber, VendorCode, "
+                                        "ExpectedDate or ExpectedWeek, OpenEA"):
+        write_po_followup(plan, ledger, tmp_path / "followup.csv")
+
+
+def test_missing_shortage_plan_explains_how_to_generate_it(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["export-po-followup", "--shortages", str(tmp_path / "lead_time_plan.csv"),
+              "--open-pos", str(tmp_path / "open-pos.csv"), "--output", str(tmp_path / "followup.csv")])
+    assert exc.value.code == 1
+    error = capsys.readouterr().err
+    assert "lead_time_plan.csv" in error
+    assert "rerun with --sku-lead-times" in error
+    assert "StoreCode and ItemNo" in error
 
 
 def test_item_master_routes_unmatched_gaps_by_supplier_and_date(tmp_path, capsys):
@@ -236,6 +285,7 @@ def test_batch_note_preserves_inputs_and_rolls_back_if_the_csv_cannot_be_replace
 
 @pytest.mark.parametrize(("expected", "units", "column", "message"), [
     ("12/32/2026", "14", "expectedweek", "Use YYYY-MM-DD"),
+    ("", "14", "expectedweek", "Fill in the expected arrival from the source PO before exporting"),
     ("2026-12-21", '"12,34"', "openea", "nonnegative whole units"),
     ("2026-12-21", "1.5", "openea", "nonnegative whole units"),
 ])

@@ -475,7 +475,9 @@ Sum **Amount (CAD)** to get the full order value. **Subtotal (CAD)** shows the t
 
 ### Find open POs to chase
 
-Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt date and shows the first day of the gap. Both show the original ETA from the PO ledger.
+Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, run [with `--sku-lead-times`](#use-a-different-lead-time-for-each-sku) and include `StoreCode` and `ItemNo` in the lead time input. Use the resulting `lead_time_plan.csv` and the original, line-level PO ledger from the same review date.
+
+The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. This export also accepts `Branch Code` for `StoreCode`, `Open Qty` for `OpenEA` in eaches, and `ExpectedWeek` for `ExpectedDate`. Confirm missing arrival dates in the source PO. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt day and shows the first day of the gap. Both show the original ETA from the PO ledger.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_time_plan.csv \
@@ -488,7 +490,7 @@ Wrote build-buyer/po-followup.csv.
 Wrote build-buyer/po-followup.batch.txt.
 ```
 
-The list shows the first gap before a new order is due. The CSV starts with its column headers. Keep the `.batch.txt` next to the CSV for the review date, units and source files. In the December 7, 2026 example, the table contains these rows.
+The list shows the first gap before a new order is due. Keep the `.batch.txt` next to the CSV for the review date, units and source files. In Excel, import supplier, store, item and PO identifiers as Text to keep leading zeros. In the December 7, 2026 example, the table contains these rows.
 
 ```csv
 Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
@@ -497,7 +499,7 @@ DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,,PO00082,2026-12-14,24
 ,CAFE02,001201,No open PO,2026-12-07,12,,,
 ```
 
-The shortage quantity appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
+The shortage quantity covers the first affected week and stops before the next receipt. It appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
 
 Add `--item-master examples/buyer_items.csv` to the command above to fill in the supplier for the `CAFE02/001201` gap from the item master. For your own exports, use a master with `StoreCode,ItemNo,VendorCode`. A matched line keeps the supplier from the PO. With the master supplied, the table groups by supplier and puts earlier gaps first within each group.
 

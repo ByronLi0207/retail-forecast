@@ -43,8 +43,14 @@ def _arrival_dates(values):
 
 def _read_shortages(path):
     optional = (STORE, ITEM, FIRST_GAP, FIRST_DATE, GAP_UNITS, NEXT_RECEIPT, NEW_ORDER_DUE, *PLAN_METADATA)
-    frame = read_csv_fields(path, ("sku", REVIEW), "Lead time plan", optional_fields=optional,
-                            skip_empty_records=True)
+    try:
+        frame = read_csv_fields(path, ("sku", REVIEW), "Lead time plan", optional_fields=optional,
+                                skip_empty_records=True)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"Lead time plan CSV ({path.name}) is missing. Check the --shortages path or rerun with "
+            "--sku-lead-times and include StoreCode and ItemNo in that input."
+        ) from exc
     dated = FIRST_DATE in frame
     if frame.empty:
         return [], [], dated
@@ -111,9 +117,12 @@ def _read_shortages(path):
 
 def _read_open_pos(path, dated):
     keys = ("storecode", "itemno", "ponumber", "vendorcode")
-    frame = read_csv_fields(path, (*keys, "openea"), "Open PO ledger",
-                            optional_fields=("expectedweek", "expecteddate"), compact_headers=True,
-                            skip_empty_records=True)
+    frame = read_csv_fields(
+        path, (*keys, "openea"), "Open PO ledger", optional_fields=("expectedweek", "expecteddate"),
+        compact_headers=True, skip_empty_records=True,
+        header_aliases={"branchcode": "storecode", "openqty": "openea"},
+        expected_columns="StoreCode, ItemNo, PONumber, VendorCode, ExpectedDate or ExpectedWeek, OpenEA",
+    )
     date_columns = [name for name in ("expectedweek", "expecteddate") if name in frame]
     if len(date_columns) != 1:
         _header_error(frame, "expectedweek", "Supply one arrival column named ExpectedWeek or ExpectedDate.")
@@ -122,7 +131,10 @@ def _read_open_pos(path, dated):
         _validate_csv_column(frame[column], ~key.str.fullmatch(SOURCE_KEY),
                              "Use a nonblank identifier on one line, beginning with a letter or digit.")
         frame[column] = key
-    dates = _arrival_dates(frame[date_columns[0]])
+    arrival = frame[date_columns[0]]
+    _validate_csv_column(arrival, arrival.str.strip().eq(""),
+                         "Fill in the expected arrival from the source PO before exporting.")
+    dates = _arrival_dates(arrival)
     counts = _unit_counts(frame["openea"].str.strip().str.replace(r"\.0+$", "", regex=True))
     by_receipt = defaultdict(list)
     latest_receipt = {}
@@ -196,7 +208,8 @@ def write_po_followup(
     metadata.extend([
         *batch,
         ("Units", "Each (EA)"),
-        ("Shortages shown", "Before the new order is due, when its date is supplied."),
+        ("Shortages shown", "First gap before the new order is due, when its date is supplied. "
+         "Shortage (EA) covers the first affected week and stops before the next receipt."),
         ("Match rule", f"Next booked receipt {'date' if dated else 'week'} for the same store and item. "
          "Show the shortage quantity on the first row."),
         ("Retail forecast version", __version__),
