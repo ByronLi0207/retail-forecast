@@ -2,6 +2,8 @@
 
 Use weekly sales, stock on hand and open receipts to plan next week's retail orders.
 
+[Open the sample dashboard](https://byronli0207.github.io/retail-forecast/).
+
 ![The dashboard for one SKU: weekly sales with next week's forecast and interval, the suggested order quantity, and a table comparing ordering policies.](docs/dashboard.png)
 
 ## Try it
