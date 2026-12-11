@@ -67,6 +67,8 @@ def main(argv=None):
     draft.add_argument("--batch-note", type=Path, help="The original .batch.txt. Defaults to the worksheet's .batch.txt.")
     draft.add_argument("--item-master", type=Path, required=True, help="Item master with case sizes and CaseCostCAD.")
     draft.add_argument("--supplier-minimums", type=Path, required=True, help="CSV with VendorCode and MinimumOrderCAD.")
+    draft.add_argument("--money-locale", choices=("en-CA", "fr-CA"), default="en-CA",
+                       help="Number format in both CAD input columns. Defaults to en-CA.")
     draft.add_argument("--output", type=Path, required=True, help="Write one .csv or .md order draft.")
     followup = commands.add_parser("export-po-followup", help="List the open POs to chase for projected shortages.")
     followup.add_argument("--shortages", type=Path, required=True, help="The batch's lead_time_plan.csv.")
@@ -79,10 +81,13 @@ def main(argv=None):
     prepare.add_argument("--open-pos", type=Path, required=True, help="Original dated open PO ledger CSV.")
     prepare.add_argument("--item-master", type=Path, required=True, help="Supplier, case and lead time CSV.")
     prepare.add_argument("--availability", type=Path, required=True, help="Weekly availability evidence CSV.")
+    prepare.add_argument("--week-anchor", default="mon", metavar="DAY",
+                         help="Weekday labeling both POS and availability, from mon through sun. Defaults to mon.")
     prepare.add_argument("--output", type=Path, required=True, help="Directory for the seven planning CSVs.")
     weekly = commands.add_parser("export-weekly-plan", help="Write one review table for the whole replenishment batch.")
     weekly.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"), help="A completed build's snapshot.")
     weekly.add_argument("--item-master", type=Path, required=True, help="The batch item master with original buying keys.")
+    weekly.add_argument("--store", help="Export only this exact StoreCode from the batch item master.")
     weekly.add_argument("--output", type=Path, required=True, help="Write a .csv or .md plan.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
@@ -123,6 +128,7 @@ def main(argv=None):
             count, amount, below = write_order_draft(
                 arguments.worksheet, arguments.batch_note or batch_note_path(arguments.worksheet),
                 arguments.item_master, arguments.supplier_minimums, arguments.output,
+                french_cad=arguments.money_locale == "fr-CA",
             )
         except (ValueError, OSError) as exc:
             parser.exit(1, f"Order draft export failed: {exc}\n")
@@ -157,7 +163,7 @@ def main(argv=None):
         try:
             inputs = prepare_weekly_inputs(
                 arguments.pos, arguments.stock, arguments.open_pos, arguments.item_master,
-                arguments.availability, arguments.output,
+                arguments.availability, arguments.output, week_anchor=arguments.week_anchor,
             )
         except (ValueError, OSError) as exc:
             parser.exit(1, f"Weekly input preparation failed: {exc}\n")
@@ -177,7 +183,9 @@ def main(argv=None):
         from .weekly_plan import write_weekly_plan
 
         try:
-            count, open_units, gaps = write_weekly_plan(arguments.snapshot, arguments.item_master, arguments.output)
+            count, open_units, gaps = write_weekly_plan(
+                arguments.snapshot, arguments.item_master, arguments.output, store=arguments.store,
+            )
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Weekly plan export failed: {exc}\n")
         print(f"{count} store-item rows. {open_units} EA due this week. "

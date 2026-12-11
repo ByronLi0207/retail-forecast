@@ -22,6 +22,108 @@ def read_rows(path):
         return list(csv.DictReader(stream))
 
 
+@pytest.fixture
+def two_store_batch(tmp_path):
+    snapshot = tmp_path / "snapshot.json"
+    item = {
+        "description": "Notebook", "segment": "high_volume", "model": "naive",
+        "point": 21, "lower": 18, "upper": 24, "calibration_n": 20, "calibration_pool": "segment",
+        "reorder_point": 42, "target_stock": 42, "on_hand": 3, "order_quantity": 0, "inventory_source": "provided",
+    }
+    snapshot.write_text(json.dumps({
+        "schema_version": 1,
+        "summary": {"forecast_week": "2026-12-07", "interval_level": 0.9, "lead_weeks": 1,
+                    "review_weeks": 1, "service_quantile": 0.9, "calendar_receipts": True},
+        "skus": [
+            {**item, "sku": "NORTH-NOTEBOOK", "on_order": 18, "first_shortage_date": "2026-12-08",
+             "shortage_units": 3, "qualifying_receipts": [{"due_week": "2026-12-09", "units": 18}]},
+            {**item, "sku": "SOUTH-NOTEBOOK", "on_order": 25,
+             "qualifying_receipts": [{"due_week": "2026-12-08", "units": 25}]},
+        ],
+    }), encoding="utf-8")
+    master = tmp_path / "items.csv"
+    master.write_text(
+        "SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n"
+        "NORTH-NOTEBOOK,001,000910,CAMPUS-SUP,1\n"
+        "SOUTH-NOTEBOOK,1,000910,CAMPUS-SUP,1\n",
+        encoding="utf-8",
+    )
+    return snapshot, master
+
+
+def test_weekly_plan_exports_only_the_selected_store(two_store_batch, tmp_path, capsys):
+    snapshot, master = two_store_batch
+    output = tmp_path / "store-001.csv"
+    main([
+        "export-weekly-plan", "--snapshot", str(snapshot), "--item-master", str(master), "--store", "001",
+        "--output", str(output),
+    ])
+
+    assert "18 EA due this week." in capsys.readouterr().out
+    rows = read_rows(output)
+    assert len(rows) == 1
+    assert (rows[0]["Store"], rows[0]["Item number"], rows[0]["First gap (EA)"]) == ("001", "000910", "3")
+    assert "Store: 001\n" in output.with_suffix(".batch.txt").read_text(encoding="utf-8")
+
+
+def test_store_handoff_matches_exact_case_in_a_bom_crlf_master(two_store_batch, tmp_path, capsys):
+    snapshot, master = two_store_batch
+    master.write_bytes(
+        ("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase,Description\r\n"
+         "NORTH-NOTEBOOK,Campus01,000910,CAMPUS-SUP,1,Caf\u00e9\r\n"
+         "SOUTH-NOTEBOOK,CAMPUS01,000911,CAMPUS-SUP,1,Notebook\r\n").encode("utf-8-sig")
+    )
+    output = tmp_path / "store.md"
+    main([
+        "export-weekly-plan", "--snapshot", str(snapshot), "--item-master", str(master), "--store", "CAMPUS01",
+        "--output", str(output),
+    ])
+
+    assert "25 EA due this week." in capsys.readouterr().out
+    report = output.read_text(encoding="utf-8")
+    assert "- **Store** CAMPUS01\n" in report
+    assert "| CAMPUS-SUP | CAMPUS01 | 000911 |" in report
+    assert "Campus01" not in report
+    assert "First gap" not in report
+
+
+@pytest.mark.parametrize("store", ["", "01", "001 "], ids=("blank", "missing-leading-zero", "trailing-space"))
+def test_wrong_store_leaves_csv_and_batch_note_intact(two_store_batch, tmp_path, capsys, store):
+    snapshot, master = two_store_batch
+    output = tmp_path / "store.csv"
+    note = output.with_suffix(".batch.txt")
+    output.write_bytes(b"prior store plan")
+    note.write_bytes(b"prior store batch")
+
+    with pytest.raises(SystemExit) as error:
+        main([
+            "export-weekly-plan", "--snapshot", str(snapshot), "--item-master", str(master), "--store", store,
+            "--output", str(output),
+        ])
+
+    assert error.value.code == 1
+    assert "Use the exact StoreCode from the batch item master." in capsys.readouterr().err
+    assert output.read_bytes() == b"prior store plan"
+    assert note.read_bytes() == b"prior store batch"
+
+
+def test_scoped_plan_still_checks_pack_sizes_for_the_full_batch(two_store_batch, tmp_path, capsys):
+    snapshot, master = two_store_batch
+    master.write_text(master.read_text(encoding="utf-8").replace("CAMPUS-SUP,1\n", "CAMPUS-SUP,2\n", 1), encoding="utf-8")
+    output = tmp_path / "store.csv"
+
+    with pytest.raises(SystemExit) as error:
+        main([
+            "export-weekly-plan", "--snapshot", str(snapshot), "--item-master", str(master), "--store", "1",
+            "--output", str(output),
+        ])
+
+    assert error.value.code == 1
+    assert "line 2, column 'unitspercase': Batch used 1 for NORTH-NOTEBOOK" in capsys.readouterr().err
+    assert not output.exists()
+    assert not output.with_suffix(".batch.txt").exists()
+
+
 def test_weekly_store_exports_keep_the_wednesday_delivery_in_the_live_plan(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("retail_forecast.approval.current_time", lambda: datetime(2026, 12, 10, 18, tzinfo=UTC))
     inputs, build = tmp_path / "inputs", tmp_path / "build"

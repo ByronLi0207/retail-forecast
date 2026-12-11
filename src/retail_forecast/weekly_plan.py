@@ -20,7 +20,7 @@ DECISIONS = {
 }
 
 
-def write_weekly_plan(snapshot, item_master, output):
+def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None):
     summary, products = _read_snapshot(snapshot)
     master = _read_item_master(item_master)
     missing = sorted(products.keys() - set(master["sku"]))
@@ -28,6 +28,8 @@ def write_weekly_plan(snapshot, item_master, output):
     if missing:
         line = master.attrs["_csv_header_line"]
         raise ValueError(f"{location}, line {line}, column 'sku': Add a row for {', '.join(missing[:10])}.")
+    if store is not None and not master["storecode"].eq(store).any():
+        raise ValueError(f"{location}: No store with code {store!r}. Use the exact StoreCode from the batch item master.")
     next_monday = (date.fromisoformat(summary.forecast_week) + timedelta(weeks=1)).isoformat()
     rows = []
     open_units = gaps = 0
@@ -52,6 +54,8 @@ def write_weekly_plan(snapshot, item_master, output):
                         if receipt.due_week < next_monday}
             gap_date = product.first_shortage_date or product.first_shortage_week
             gap_units = product.shortage_units
+        if store is not None and item.storecode != store:
+            continue
         open_units += sum(arrivals.values())
         due = ", ".join(f"{day} ({units})" for day, units in sorted(arrivals.items()))
         gaps += gap_date is not None
@@ -70,6 +74,8 @@ def write_weekly_plan(snapshot, item_master, output):
         ("Planning method", "buffered-mean" if summary.planning_policy == "buffered_baseline" else "forecast"),
         ("Service quantile", f"{summary.service_quantile:.0%}"),
     ]
+    if store is not None:
+        metadata.insert(1, ("Store", store))
     if summary.holding_cost is not None and summary.shortage_cost is not None:
         metadata.extend([
             ("Holding cost", f"GBP {summary.holding_cost:g} per EA per week"),

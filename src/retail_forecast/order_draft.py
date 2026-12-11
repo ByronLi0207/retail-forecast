@@ -17,6 +17,9 @@ COLUMNS = (
     "Amount (CAD)", "Minimum (CAD)", "Below minimum (CAD)",
 )
 CAD_PATTERN = r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\.[0-9]{1,2})?"
+FRENCH_CAD_PATTERN = (
+    r"(?:[0-9]{1,9}|[0-9]{1,3}(?P<space>[ \u00a0\u202f])[0-9]{3}(?:(?P=space)[0-9]{3})?)(?:,[0-9]{1,2})?"
+)
 
 
 def _batch_details(path):
@@ -65,12 +68,21 @@ def _read_worksheet(path):
                             actualcases=_export_counts(worksheet["actualcases"]))[columns]
 
 
-def _money_cents(values):
+def _money_cents(values, french_cad):
     text = values.str.strip()
-    _validate_csv_column(values, ~text.str.fullmatch(CAD_PATTERN),
-                         'Use a nonnegative CAD amount with a decimal point and up to two cents digits. '
-                         'Quote grouped amounts such as "1,250.00".')
-    return text.str.replace(",", "", regex=False).map(lambda value: int(Decimal(value) * 100))
+    if french_cad:
+        _validate_csv_column(
+            values, ~text.str.fullmatch(FRENCH_CAD_PATTERN),
+            'Use a nonnegative CAD amount with a decimal comma and up to two cents digits. '
+            'Quote amounts such as "1 250,00" and use the same kind of space between all groups.',
+        )
+        text = text.str.replace(r"[ \u00a0\u202f]", "", regex=True).str.replace(",", ".", regex=False)
+    else:
+        _validate_csv_column(values, ~text.str.fullmatch(CAD_PATTERN),
+                             'Use a nonnegative CAD amount with a decimal point and up to two cents digits. '
+                             'Quote grouped amounts such as "1,250.00".')
+        text = text.str.replace(",", "", regex=False)
+    return text.map(lambda value: int(Decimal(value) * 100))
 
 
 def _format_cad(cents):
@@ -80,6 +92,7 @@ def _format_cad(cents):
 
 def write_order_draft(
     worksheet_path: Path, note_path: Path, master_path: Path, minimums_path: Path, output: Path,
+    *, french_cad: bool = False,
 ) -> tuple[int, str, int]:
     """Write a single draft and return the order count, spend and number of totals below minimum."""
     format_name = handoff_format(output)
@@ -91,14 +104,15 @@ def write_order_draft(
     packs = _export_counts(master["unitspercase"])
     _validate_csv_column(master["unitspercase"], packs.eq(0), "Use at least one EA per case.")
     item_keys = master[["storecode", "itemno"]].itertuples(index=False, name=None)
-    items = dict(zip(item_keys, zip(master["vendorcode"], packs, _money_cents(master["casecostcad"]))))
+    costs = _money_cents(master["casecostcad"], french_cad)
+    items = dict(zip(item_keys, zip(master["vendorcode"], packs, costs)))
 
     rules = read_csv_fields(minimums_path, ("vendorcode", "minimumordercad"), "Supplier minimums",
                             compact_headers=True, skip_empty_records=True)
     suppliers = rules["vendorcode"].str.strip()
     _validate_csv_column(rules["vendorcode"], ~suppliers.str.fullmatch(KEY_PATTERN), KEY_HINT)
     _validate_csv_column(rules["vendorcode"], suppliers.str.upper().duplicated(), "Use one minimum per supplier.")
-    minimums = dict(zip(suppliers, _money_cents(rules["minimumordercad"])))
+    minimums = dict(zip(suppliers, _money_cents(rules["minimumordercad"], french_cad)))
 
     groups = defaultdict(list)
     location, lines = worksheet.attrs["_csv_context"]

@@ -25,6 +25,72 @@ def read_draft(path):
         return reader.fieldnames, list(reader)
 
 
+@pytest.fixture
+def french_cad_inputs(tmp_path):
+    worksheet = tmp_path / "confirmed.csv"
+    worksheet.write_text("Supplier,Store,Item number,Units per case,Actual cases\n00018,001,002410,12,2\n")
+    master = tmp_path / "items.csv"
+    master.write_text(
+        'StoreCode,ItemNo,VendorCode,UnitsPerCase,CaseCostCAD\n001,002410,00018,12,"1\u202f250,01"\n',
+        encoding="utf-8",
+    )
+    minimums = tmp_path / "minimums.csv"
+    minimums.write_text('VendorCode,MinimumOrderCAD\n00018,"2\u00a0500,03"\n', encoding="utf-8")
+    return dict(worksheet=worksheet, master=master, minimums=minimums, note=EXAMPLE / "buyer-edits.batch.txt")
+
+
+def test_order_draft_prices_french_canadian_amounts(french_cad_inputs, tmp_path, capsys):
+    output = tmp_path / "draft.csv"
+    main([*draft_arguments(output, **french_cad_inputs), "--money-locale", "fr-CA"])
+
+    assert "1 line to order for CAD 2500.02. 1 total below its supplier minimum." in capsys.readouterr().out
+    _, rows = read_draft(output)
+    assert (rows[0]["Supplier"], rows[0]["Store"], rows[0]["Item number"]) == ("00018", "001", "002410")
+    assert rows[0]["Actual (EA)"] == "24"
+    assert rows[0]["Amount (CAD)"] == rows[1]["Subtotal (CAD)"] == "2500.02"
+    assert (rows[1]["Minimum (CAD)"], rows[1]["Below minimum (CAD)"]) == ("2500.03", "0.01")
+
+
+def test_french_cad_reads_bom_crlf_and_multiple_groups(french_cad_inputs, tmp_path):
+    french_cad_inputs["master"].write_bytes(
+        ('StoreCode,ItemNo,VendorCode,UnitsPerCase,CaseCostCAD,Description\r\n'
+         '001,002410,00018,12,"1\u202f234\u202f567,89",Caf\u00e9\r\n').encode("utf-8-sig")
+    )
+    french_cad_inputs["minimums"].write_bytes(
+        'VendorCode,MinimumOrderCAD\r\n00018,"2 469 135,79"\r\n'.encode("utf-8-sig")
+    )
+    output = tmp_path / "draft.csv"
+    main([*draft_arguments(output, **french_cad_inputs), "--money-locale", "fr-CA"])
+
+    _, rows = read_draft(output)
+    assert rows[0]["Amount (CAD)"] == "2469135.78"
+    assert rows[1]["Below minimum (CAD)"] == "0.01"
+
+
+@pytest.mark.parametrize(("file", "header", "prefix", "value"), [
+    ("master", "StoreCode,ItemNo,VendorCode,UnitsPerCase,CaseCostCAD", "001,002410,00018,12", "1\u202f234\u00a0567,89"),
+    ("minimums", "VendorCode,MinimumOrderCAD", "00018", ""),
+    ("minimums", "VendorCode,MinimumOrderCAD", "00018", "1,250"),
+    ("minimums", "VendorCode,MinimumOrderCAD", "00018", "12 50,03"),
+], ids=("mixed-group-spaces", "blank-amount", "ambiguous-comma", "misgrouped"))
+def test_french_cad_rejects_invalid_amounts_before_replacing_draft(
+    french_cad_inputs, tmp_path, capsys, file, header, prefix, value,
+):
+    source = french_cad_inputs[file]
+    source.write_bytes(f'{header}\r\n\r\n{prefix},"{value}"\r\n'.encode("utf-8-sig"))
+    output = tmp_path / "draft.csv"
+    output.write_bytes(b"approved for review")
+
+    with pytest.raises(SystemExit) as error:
+        main([*draft_arguments(output, **french_cad_inputs), "--money-locale", "fr-CA"])
+
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert f"({source.name}), line 3, column {header.split(',')[-1].lower()!r}" in message
+    assert "decimal comma" in message
+    assert output.read_bytes() == b"approved for review"
+
+
 def test_order_draft_csv_amount_column_sums_only_item_amounts(tmp_path):
     output = tmp_path / "draft.csv"
     main(draft_arguments(output))

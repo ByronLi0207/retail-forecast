@@ -244,3 +244,88 @@ def test_prepare_cli_prints_coverage_and_reconciliation_before_the_path(exports,
         "Open POs: 3 lines and 1296 EA in, 2 receipt rows and 1296 EA out.",
         f"Wrote 7 planning CSVs to {output}.",
     ]
+
+
+def test_prepare_accepts_sunday_labels_in_pos_and_availability(exports, tmp_path, capsys):
+    pos, stock, ledger, items, availability = exports
+    pos.write_text(
+        "StoreCode,ItemNo,Week Ending,NetSalesEA\n"
+        "North-01,000418,11/29/2026,28\n"
+        "North-01,000418,12/6/2026,35\n",
+    )
+    stock.write_text("StoreCode,ItemNo,AsOf,OnHandEA\nNorth-01,000418,2026-12-07,8\n")
+    availability.write_text("StoreCode,ItemNo,Week Ending,Status\nNorth-01,000418,12/6/2026,available\n")
+    output = tmp_path / "prepared"
+
+    main([
+        "prepare-weekly-inputs", "--pos", str(pos), "--stock", str(stock), "--open-pos", str(ledger),
+        "--item-master", str(items), "--availability", str(availability), "--output", str(output),
+        "--week-anchor", "sun",
+    ])
+
+    assert "for 2026-12-07." in capsys.readouterr().out
+    assert read_csv(output / "sales.csv")[1:] == [
+        ["Item.000418", "2026-11-23", "28"],
+        ["Item.000418", "2026-11-30", "35"],
+    ]
+    assert read_csv(output / "availability.csv")[1:] == [["Item.000418", "2026-11-30", "available"]]
+    assert read_csv(output / "stock.csv")[1][1] == "2026-12-07"
+    assert read_csv(output / "receipts.csv")[1][1] == "2026-12-09"
+
+
+@pytest.fixture
+def sunday_single_pair(exports):
+    pos, stock, ledger, _, availability = exports
+    pos.write_bytes(
+        ('StoreCode,ItemNo,WeekStart,Week Ending,NetSalesEA,Description\r\n'
+         'North-01,000418,2027-01-03,2026-12-28,"1,200.00",Caf\u00e9\r\n').encode("utf-8-sig")
+    )
+    stock.write_text("StoreCode,ItemNo,AsOf,OnHandEA\nNorth-01,000418,2027-01-04,8\n")
+    ledger.write_text(
+        "StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\nNorth-01,000418,001781,V-Dry,2027-01-07,12\n",
+    )
+    availability.write_bytes(
+        ("StoreCode,ItemNo,WeekStart,Week Ending,Status\r\n"
+         "North-01,000418,2027-01-03,2026-12-28,available\r\n").encode("utf-8-sig")
+    )
+    return exports
+
+
+def test_sunday_labels_keep_exact_columns_across_year_boundary(sunday_single_pair, tmp_path):
+    output = tmp_path / "prepared"
+    result = prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun")
+
+    assert result.review_week == date(2027, 1, 4)
+    assert read_csv(output / "sales.csv")[1:] == [["Item.000418", "2026-12-28", "1200"]]
+    assert read_csv(output / "availability.csv")[1:] == [["Item.000418", "2026-12-28", "available"]]
+    assert read_csv(output / "receipts.csv")[1:] == [["Item.000418", "2027-01-07", "12"]]
+
+
+@pytest.mark.parametrize(("index", "old", "new", "error"), [
+    (0, "1,200.00", "1\u202f200,00", r"pos\.csv\), line 2, column 'netsalesea':.*whole units"),
+    (4, "2027-01-03,2026-12-28", ",2027-01-03",
+     r"availability\.csv\), line 2, column 'weekstart': Use a Sunday"),
+    (4, "2027-01-03,2026-12-28", "2026-12-28,2027-01-03",
+     r"availability\.csv\), line 2, column 'weekstart': Use a Sunday"),
+], ids=("invalid-units", "blank-exact-label", "mixed-weekdays"))
+def test_sunday_exports_reject_ambiguous_inputs(sunday_single_pair, tmp_path, index, old, new, error):
+    source = sunday_single_pair[index]
+    source.write_bytes(source.read_bytes().replace(old.encode("utf-8"), new.encode("utf-8")))
+    output = tmp_path / "prepared"
+
+    with pytest.raises(ValueError, match=error):
+        prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("extra_date", "hint"), [
+    ("2027-01-03", r"one sales count per store, item and Sunday label"),
+    ("2027-01-17", r"with Sunday label 2027-01-10"),
+], ids=("duplicate", "missing-week"))
+def test_sunday_grid_errors_name_source_labels(sunday_single_pair, tmp_path, extra_date, hint):
+    pos = sunday_single_pair[0]
+    with pos.open("ab") as source:
+        source.write(f"North-01,000418,{extra_date},unused,12,Notebook\r\n".encode("utf-8"))
+
+    with pytest.raises(ValueError, match=hint):
+        prepare_weekly_inputs(*sunday_single_pair, tmp_path / "prepared", week_anchor="sun")

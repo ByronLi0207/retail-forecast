@@ -12,6 +12,8 @@ import pandas as pd
 from .data import (
     COMMON_DATE_HINT,
     MAX_ON_HAND_UNITS,
+    WEEK_ANCHORS,
+    WEEKDAYS,
     _calendar_dates,
     _monday_dates,
     _unit_counts,
@@ -23,6 +25,7 @@ from .data import (
 KEYS = ["storecode", "itemno"]
 KEY_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 KEY_HINT = "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit."
+WEEK_LABEL_ALIASES = {"weekending": "weekstart"}
 BUSINESS_CENTRAL_PO_ALIASES = {
     "locationcode": "storecode",
     "no.": "itemno",
@@ -107,15 +110,17 @@ def _read_master(path):
     return master.assign(unitspercase=pack, leadweeks=lead, minimumorderea=_export_counts(master["minimumorderea"]))
 
 
-def _read_pos(path, items):
-    sales = _read_export(path, ("WeekStart", "NetSalesEA"), "POS weekly sales")
+def _read_pos(path, items, week_anchor):
+    sales = _read_export(path, ("WeekStart", "NetSalesEA"), "POS weekly sales", header_aliases=WEEK_LABEL_ALIASES)
     if sales.empty:
         _missing_rows(sales, "weekstart", "Add weekly POS records.")
     _attach_sku(sales, items, "Add this StoreCode and ItemNo to the item master or correct the POS keys.")
-    sales["weekstart"] = _monday_dates(sales["weekstart"], common_dates=True)
+    sales["weekstart"] = _monday_dates(sales["weekstart"], common_dates=True, week_anchor=week_anchor)
     sales["netsalesea"] = _export_counts(sales["netsalesea"])
+    weekday = WEEK_ANCHORS.index(week_anchor)
+    label = f"{WEEKDAYS[weekday]} label" if weekday else "Monday"
     _validate_csv_column(sales["weekstart"], sales.duplicated(["sku", "weekstart"]),
-                         "Combine POS lines to one sales count per store, item and Monday.")
+                         f"Combine POS lines to one sales count per store, item and {label}.")
     weeks = pd.date_range(sales["weekstart"].min(), sales["weekstart"].max(), freq="W-MON")
     counts = sales.groupby("sku")["weekstart"].size()
     missing = counts[counts.lt(len(weeks))]
@@ -123,8 +128,9 @@ def _read_pos(path, items):
         sku = missing.index[0]
         rows = sales["sku"].eq(sku)
         week = weeks.difference(sales.loc[rows, "weekstart"])[0].date()
+        missing_label = f"with {label} {week + timedelta(days=weekday)}" if weekday else f"for Monday {week}"
         _validate_csv_column(sales["weekstart"], rows,
-                             f"Add a sales row for {sku} for Monday {week}. Use 0 only for a week with no sales.")
+                             f"Add a sales row for {sku} {missing_label}. Use 0 only for a week with no sales.")
     return sales, weeks[-1].date() + timedelta(weeks=1)
 
 
@@ -137,10 +143,12 @@ def _read_stock(path, sold, review):
     return stock.assign(asof=dates, onhandea=_export_counts(stock["onhandea"]))
 
 
-def _read_availability(path, sold, sales):
-    availability = _read_export(path, ("WeekStart", "Status"), "On-shelf availability")
+def _read_availability(path, sold, sales, week_anchor):
+    availability = _read_export(
+        path, ("WeekStart", "Status"), "On-shelf availability", header_aliases=WEEK_LABEL_ALIASES,
+    )
     _attach_sku(availability, sold, "Use a store and item present in the weekly POS export.")
-    dates = _monday_dates(availability["weekstart"], common_dates=True)
+    dates = _monday_dates(availability["weekstart"], common_dates=True, week_anchor=week_anchor)
     _validate_csv_column(availability["weekstart"], ~dates.between(sales["weekstart"].min(), sales["weekstart"].max()),
                          "Use a Monday covered by the weekly POS export.")
     statuses = availability["status"].str.strip().str.lower()
@@ -228,14 +236,15 @@ def _publish_inputs(output, files, source_paths):
 
 def prepare_weekly_inputs(
     pos_path: Path, stock_path: Path, po_path: Path, item_path: Path, availability_path: Path, output: Path,
+    *, week_anchor: str = "mon",
 ) -> WeeklyInputs:
     """Prepare the planning batch and reconcile positive open purchase order lines."""
     master = _read_master(item_path)
-    sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"])
+    sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"], week_anchor)
     master = master.loc[master["sku"].isin(sales["sku"])]
     sold = master.set_index(KEYS)["sku"]
     stock = _read_stock(stock_path, sold, review)
-    availability = _read_availability(availability_path, sold, sales)
+    availability = _read_availability(availability_path, sold, sales, week_anchor)
     lines, receipts = _read_receipts(po_path, sold, stock, review)
     identifiers = {"storecode": "StoreCode", "itemno": "ItemNo", "vendorcode": "VendorCode"}
     files = {

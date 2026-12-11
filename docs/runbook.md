@@ -128,6 +128,32 @@ Wrote 7 planning CSVs to build-weekly-inputs.
 
 The seven files are `sales.csv`, `stock.csv`, `receipts.csv`, `availability.csv`, `lead-times.csv`, `packs.csv` and `items.csv`. Receipts are summed only for the same item, store and actual ETA. Keep the original PO ledger for [follow-up](#find-open-pos-to-chase). For a review with no open POs, supply a header-only PO ledger to the preparer. Use `--no-open-receipts` in the plan in place of `--inbound`.
 
+When POS and on-shelf exports both label Monday-to-Sunday totals by Sunday, pass `--week-anchor sun` to the preparer. It reads `Week Ending` when `WeekStart` is absent, saves both weekly inputs with Monday labels, and keeps stock and receipt dates as supplied.
+
+```sh
+week_end="$(mktemp -d)"
+uv run --locked python - "$week_end" <<'PY'
+import csv
+from datetime import date, timedelta
+from pathlib import Path
+import sys
+
+for name in ("pos-weekly.csv", "availability.csv"):
+    with Path("examples/weekly-buy", name).open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        with Path(sys.argv[1], name).open("w", newline="", encoding="utf-8") as target:
+            writer = csv.DictWriter(target, ["Week Ending" if key == "WeekStart" else key for key in reader.fieldnames])
+            writer.writeheader()
+            for row in reader:
+                row["Week Ending"] = (date.fromisoformat(row.pop("WeekStart")) + timedelta(days=6)).isoformat()
+                writer.writerow(row)
+PY
+uv run --locked retail-forecast prepare-weekly-inputs --week-anchor sun \
+  --pos "$week_end/pos-weekly.csv" --availability "$week_end/availability.csv" \
+  --stock examples/weekly-buy/stock.csv --open-pos examples/weekly-buy/open-pos.csv \
+  --item-master examples/weekly-buy/items.csv --output build-sunday-inputs
+```
+
 ### Plan with actual arrival dates
 
 The dated example can be replayed any time in historical mode. For a current batch, confirm the stock count excludes all still-open receipts. Run the same command with `--live --business-timezone America/Vancouver --live-availability build-weekly-inputs/availability.csv`, using your business timezone and actual review date.
@@ -162,6 +188,19 @@ The `run` warning counts store-item pairs projected to run short before an open 
 The handoff includes zero-order rows and holds. The dated projection spreads the weekly sales forecast evenly across seven days and credits receipts before sales on the due date. The first gap counts projected unmet sales in the first affected week, stopping at the next scheduled receipt if it arrives earlier. The projection uses current stock and open receipts. It leaves out the proposed order. Review gaps with the buyer and use the [live approval export](#build-and-export-the-live-plan) before ordering.
 
 The Markdown file includes the batch settings above the table and leaves out empty columns. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. The CSV always has the eight columns shown above. Import supplier, store and item identifiers as Text to retain leading zeros.
+
+For a store handoff, pass `--store` with the exact `StoreCode` and keep the full batch item master. The table and console totals cover only that store, and the batch note or Markdown names it.
+
+```sh
+uv run --locked retail-forecast export-weekly-plan --snapshot build-weekly-review/snapshot.json \
+  --item-master build-weekly-inputs/items.csv --store W02 --output build-weekly-review/W02.csv
+```
+
+```text
+6 store-item rows. 48 EA due this week. Projected shortages during the protection window affect 6 of those rows.
+Wrote build-weekly-review/W02.csv.
+Wrote build-weekly-review/W02.batch.txt.
+```
 
 ## Test lead time and cost assumptions
 
@@ -505,6 +544,23 @@ DEMO-2026-12-07,00018,004,,,,,250.00,142.30,107.70
 ```
 
 Sum **Amount (CAD)** to get the full order value. **Subtotal (CAD)** shows the total for that supplier and store on the row with a blank item number. Choose a `.md` output for a meeting table with the batch note details above it. Use the draft for budget review and follow the live approval steps before placing orders.
+
+For French Canadian prices, use `--money-locale fr-CA` for both CAD input columns. Keep the CSV comma-delimited, quote values with a decimal comma, and use consistent three-digit space groups when grouping amounts. The draft still writes decimal points.
+
+```sh
+prices="$(mktemp -d)"
+cat > "$prices/items.csv" <<'CSV'
+StoreCode,ItemNo,VendorCode,UnitsPerCase,CaseCostCAD
+001,002410,00018,12,"24,60"
+001,002411,00018,6,"76,05"
+004,002412,00018,24,"35,90"
+004,002413,00018,12,"61,20"
+CSV
+printf 'VendorCode,MinimumOrderCAD\n00018,"250,00"\n' > "$prices/minimums.csv"
+uv run --locked retail-forecast export-order-draft --money-locale fr-CA \
+  --worksheet examples/order-draft/buyer-edits.csv --item-master "$prices/items.csv" \
+  --supplier-minimums "$prices/minimums.csv" --output "$prices/order-draft.csv"
+```
 
 ### Find open POs to chase
 
