@@ -283,17 +283,12 @@ Use `--activity-dispositions inputs/activity.csv` to record a buyer decision on 
 
 ### Build and export the live plan
 
-Run `uv run --locked retail-forecast run --help` to see the available options. The help includes this entry.
-
-```text
-  --live                Allow approval exports for the current business review
-                        week.
-```
-
-Run `examples/prepare_buyer_example.py` as shown below to create the input CSVs in `build-buyer-inputs` and get the current Vancouver review Monday. The example makes 72 weeks of synthetic sales for eight items at three cafes. It also sets stock and availability for the review week and rolls nine open PO lines into eight inbound rows.
+The preparation script creates the input CSVs in `build-buyer-inputs` and prints the current Vancouver review Monday. Save that date for `--receipts-complete-as-of`. The example makes 72 weeks of synthetic sales for eight items at three cafes. It also sets stock and availability for the review week and rolls nine open PO lines into eight inbound rows.
 
 ```bash
-REVIEW_MONDAY=$(uv run --locked python examples/prepare_buyer_example.py build-buyer-inputs)
+mkdir -p build-buyer-inputs
+uv run --locked python examples/prepare_buyer_example.py build-buyer-inputs > build-buyer-inputs/review-week.txt
+read -r REVIEW_MONDAY < build-buyer-inputs/review-week.txt
 uv run --locked retail-forecast run --live --business-timezone America/Vancouver \
   --weekly-sales build-buyer-inputs/sales.csv --inventory build-buyer-inputs/stock.csv \
   --inbound build-buyer-inputs/receipts.csv --receipts-complete-as-of "$REVIEW_MONDAY" \
@@ -325,14 +320,6 @@ For a retailer batch, use your own [sales, dated stock and open receipts](#forma
 Run the export just before buyer review. Pass the buyer's current output directory with `--active-output` and use its `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a copied or superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
 
 ### Make a buyer worksheet by supplier
-
-Run `uv run --locked retail-forecast export-approval --help` to see the export options. The help includes this entry.
-
-```text
-  --item-master ITEM_MASTER
-                        Write a buyer worksheet using
-                        SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase.
-```
 
 Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/snapshot.json` and use the [bundled item master](../examples/buyer_items.csv) for the export. Case sizes are eaches (EA) per case.
 
@@ -373,7 +360,7 @@ uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_
 Wrote build-buyer/po-followup.csv.
 ```
 
-The list shows the first gap before a new order is due. It links the next booked receipt week to open PO lines for the exact store and item. The December 7, 2026 example has these rows.
+The list shows the first gap before a new order is due. It links the next booked receipt week to open PO lines for the exact store and item. The CSV opens with batch details followed by a blank line. For import, use the row after the blank line as the header. In the December 7, 2026 example, the table starts on line 11 and contains these rows.
 
 ```csv
 Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)

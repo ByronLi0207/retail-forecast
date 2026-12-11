@@ -43,10 +43,10 @@ Both forecast commands write to `build/`.
 | --- | --- |
 | [Forecast from weekly sales](docs/runbook.md#pilot-on-retailer-weekly-sales) | `uv run --locked retail-forecast run --weekly-sales examples/weekly_sales.csv` |
 | [Forecast public coffee sales](docs/case-coffee.md#run-the-forecast) | `uv run --locked retail-forecast run --weekly-sales examples/coffee-weekly.csv --details` |
-| [Build this week's approval queue](docs/runbook.md#build-and-export-the-live-plan) | `REVIEW_MONDAY=$(uv run --locked python examples/prepare_buyer_example.py build-readme-buyer-inputs) && uv run --locked retail-forecast run --live --business-timezone America/Vancouver --weekly-sales build-readme-buyer-inputs/sales.csv --inventory build-readme-buyer-inputs/stock.csv --inbound build-readme-buyer-inputs/receipts.csv --receipts-complete-as-of "$REVIEW_MONDAY" --live-availability build-readme-buyer-inputs/availability.csv --sku-lead-times build-readme-buyer-inputs/lead-times.csv --ordering-constraints build-readme-buyer-inputs/packs.csv --planning-method buffered-mean --service-quantile 0.90 --holding-cost 0.08 --shortage-cost 1.50 --output build-readme-buyer && uv run --locked retail-forecast export-approval --snapshot build-readme-buyer/snapshot.json --active-output build-readme-buyer --output build-readme-buyer/current-buyer-approval.csv` |
-| [Make a buyer worksheet](docs/runbook.md#make-a-buyer-worksheet-by-supplier) | `uv run --locked retail-forecast export-approval --snapshot build-readme-buyer/snapshot.json --active-output build-readme-buyer --item-master examples/buyer_items.csv --output build-readme-buyer/buyer-worksheet.csv` |
+| [Build this week's approval queue](docs/runbook.md#build-and-export-the-live-plan) | Follow the runbook example. |
+| [Make a buyer worksheet](docs/runbook.md#make-a-buyer-worksheet-by-supplier) | `uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json --active-output build-buyer --item-master examples/buyer_items.csv --output build-buyer/buyer-worksheet.csv` |
 
-Run the approval queue command before making the buyer worksheet.
+Build the approval queue before making the buyer worksheet. Use the same build to [find open POs to chase](docs/runbook.md#find-open-pos-to-chase).
 
 The [usage guide](docs/runbook.md) has full commands and sample outputs.
 
