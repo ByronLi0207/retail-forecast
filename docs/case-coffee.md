@@ -53,6 +53,6 @@ trailing_mean,all,128,1188,0.3648989899
 ```
 
 Read `point` as the forecast in drinks. The Americano interval is wide. Coverage pools all drinks and test weeks.
-The tool selects a model on the calibration weeks. The trailing mean had lower WAPE on the later test weeks.
+The tool compared models against sales from earlier weeks to pick one. On the later test weeks, the four-week average had a lower WAPE.
 WAPE is total absolute error divided by total drinks sold.
 The data give no stock counts, receipts, recipes or machine uptime. They cannot establish how many drinks were lost to stockouts or how much to buy.

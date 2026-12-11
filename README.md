@@ -50,9 +50,9 @@ Build the approval queue before making the buyer worksheet. Use the same build t
 
 The [usage guide](docs/runbook.md) has full commands and sample outputs.
 
-See how to [serve and check the local API](docs/runbook.md#serve-the-buying-snapshot). See also the [public dashboard and benchmark results](docs/details.md) and the [forecast and replay methodology](METHODOLOGY.md).
-
-See the [input formats](docs/runbook.md#format-the-input-files) and [planning limits](docs/runbook.md#planning-limits).
+- [Input formats](docs/runbook.md#format-the-input-files) and [planning limits](docs/runbook.md#planning-limits)
+- [Public dashboard and benchmark results](docs/details.md) and [forecast and replay methodology](METHODOLOGY.md)
+- [Local API setup and checks](docs/runbook.md#serve-the-buying-snapshot)
 
 ## Tests
 
