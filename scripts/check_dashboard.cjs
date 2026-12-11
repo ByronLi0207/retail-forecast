@@ -30,7 +30,7 @@ async function checkLiveRollover(browser, file) {
     snapshot.summary.service_quantile = 0.90;
     snapshot.summary.planning_policy = "buffered_baseline";
     Object.assign(snapshot.skus[0], { order_status: "ready_for_approval", order_quantity: 123, order_ready_quantity: 123,
-      scenario_quantity: null, hold_reasons: [] });
+      scenario_quantity: null, hold_reasons: [], point: 17.25, lower: 6.25, upper: 25.25 });
     Object.assign(snapshot.skus[1], { order_status: "no_order", order_quantity: 0, order_ready_quantity: null,
       scenario_quantity: null, hold_reasons: [],
       review_required: true, activity_disposition: { as_of: "2026-11-30", decision: "confirm_active",
@@ -53,6 +53,14 @@ async function checkLiveRollover(browser, file) {
     assert.equal(await status.getAttribute("data-status"), "ready_for_approval");
     assert.equal(await status.textContent(), statusLabels.ready_for_approval);
     assert.equal(await quantity.textContent(), "123");
+    assert.equal(await page.locator("#point-value").textContent(), "17 units",
+      "Point forecasts display whole units");
+    assert.equal(await page.locator("#interval-value").textContent(), "6 to 25 units",
+      "Prediction intervals display whole units");
+    assert.deepEqual((await page.locator("#history-table tr").last().locator("td").allTextContents()).slice(1),
+      ["17", "6 to 25"], "Forecast detail values display the same whole units");
+    assert.equal(await page.locator("#demand-chart .forecast-point title").textContent(), "17 units (6 to 25)",
+      "Forecast chart tooltips display the same whole units");
     assert.equal(await page.locator(".order-panel").getByText("123", { exact: true }).count(), 1,
       "The approved quantity is shown once");
     const exportNote = page.locator("#approval-export-note");
@@ -122,8 +130,28 @@ async function checkLiveRollover(browser, file) {
   }
 }
 
-async function checkDashboard(browser, file) {
-  const page = await browser.newPage({ locale: "en-GB" });
+async function checkSavedOrderPlan(page, snapshot) {
+  const link = page.getByRole("link", { name: "Download saved order plan (CSV)" });
+  assert.ok(await link.isVisible(), "The dashboard offers a saved order plan download");
+  const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  assert.equal(download.suggestedFilename(), "saved-order-plan.csv");
+  const csv = await fs.readFile(await download.path(), "utf8");
+  const [header, ...rows] = csv.replace(/^\uFEFF/, "").trimEnd().split(/\r?\n/);
+  const columns = header.split(",");
+  assert.equal(rows.length, snapshot.skus.length, "The download includes held and unfiltered SKUs");
+  for (const [index, line] of rows.entries()) {
+    const row = Object.fromEntries(line.split(",").map((value, column) => [columns[column], value]));
+    const saved = snapshot.skus[index];
+    assert.equal(row.sku, saved.sku);
+    assert.equal(row.review_week, snapshot.summary.forecast_week);
+    assert.equal(row.order_quantity, String(saved.order_quantity ?? ""));
+    assert.equal(row.saved_order_status, saved.order_status);
+    assert.equal(row.hold_reasons, saved.hold_reasons.join("; "));
+  }
+}
+
+async function checkDashboard(browser, file, width) {
+  const page = await browser.newPage({ locale: "en-GB", viewport: { width, height: 900 } });
   try {
     const errors = [];
     const externalRequests = [];
@@ -139,6 +167,11 @@ async function checkDashboard(browser, file) {
     assert.ok(notice.includes(`${displayQuantity(reviews)} ${reviews === 1 ? "SKU" : "SKUs"} flagged`));
     assert.ok(notice.includes(`${weeks}+ consecutive weeks without sales`));
     assert.ok(notice.includes(`${displayQuantity(holds)} ${holds === 1 ? "SKU" : "SKUs"} on hold`));
+    if (snapshot.summary.run_mode === "historical" && holds === snapshot.skus.length && snapshot.skus.every(item =>
+      item.hold_reasons.includes("assumed_stock") && item.hold_reasons.includes("unverified_receipts"))) {
+      assert.match(notice, /on hold because stock is assumed and receipts are unverified/i,
+        "The dashboard explains why all orders are held when stock and receipts are unverified");
+    }
     const search = page.getByRole("searchbox", { name: "Search catalog" });
     const picker = page.getByRole("combobox", { name: "Select product" });
     const products = picker.locator("option");
@@ -222,13 +255,21 @@ async function checkDashboard(browser, file) {
     await inbound.fill("3999999996");
     assert.notEqual(await inbound.getAttribute("aria-invalid"), "true");
     assert.equal(await order.textContent(), "0");
+    assert.equal(await status.textContent(), "No order needed", "A zero what-if quantity needs no order");
+    assert.equal(await reasons.isVisible(), false, "A zero what-if quantity has no order hold badge or reasons");
+    assert.equal(await inputSource.getAttribute("data-source"), "scenario");
+    await checkSavedOrderPlan(page, snapshot);
     await inbound.fill("3999999997");
     assert.equal(await inbound.getAttribute("aria-invalid"), "true");
     await inbound.fill(snapshotInbound);
     await onHand.fill("999999999");
     assert.equal(await order.textContent(), "0");
-    await onHand.fill("-1");
-    assert.equal(await onHand.getAttribute("aria-invalid"), "true");
+    for (const invalid of ["abc", "-50"]) {
+      await onHand.fill(invalid);
+      assert.equal(await onHand.getAttribute("aria-invalid"), "true");
+      assert.match(await page.locator("#inventory-error").textContent(), /On hand must be a whole number from 0 to 999,999,999/);
+      assert.equal(await order.textContent(), displayQuantity(null));
+    }
     await onHand.fill(snapshotOnHand);
     assert.match(await reasons.textContent(), /what-if inventory/i);
     await page.getByRole("button", { name: "Reset inventory to snapshot" }).click();
@@ -261,7 +302,52 @@ async function checkDashboard(browser, file) {
     assert.equal(await page.locator("#policy-table tr").count(), snapshot.policies.length);
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
-    console.log(`${file}: verified ${initialCount} offline SKU options, search, order states, stock provenance and segments.`);
+    console.log(`${file} at ${width}px: verified ${initialCount} SKUs, order states, saved plan download and forecast views.`);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkBaselineMarker(browser, file) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(pathToFileURL(path.resolve(file)).href);
+      await page.locator("#policy-chart").scrollIntoViewIfNeeded();
+      const baseline = page.locator("#policy-chart .baseline-point");
+      const visibleMarker = await baseline.evaluate(marker => {
+        const { x, y, width, height } = marker.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2) === marker;
+      });
+      assert.ok(visibleMarker, `Baseline marker is visible at ${width}px`);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkPolicyTableScrollHint(browser, file) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
+  try {
+    await page.goto(pathToFileURL(path.resolve(file)).href);
+    const table = page.locator(".table-scroll").filter({ has: page.locator("#policy-table") });
+    const hint = page.getByText("Scroll horizontally to see holding and total costs.");
+    assert.ok(await table.evaluate(element => element.scrollWidth > element.clientWidth));
+    assert.ok(await hint.isVisible(), "Users can see how to reach the cost columns at 390px");
+    await table.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.getElementById("policy-table-scroll").scrollLeft > 0, undefined,
+      { timeout: 2000 });
+    const totalCost = table.getByRole("columnheader", { name: "Total cost" });
+    await totalCost.scrollIntoViewIfNeeded();
+    assert.ok(await totalCost.evaluate(header => {
+      const right = header.getBoundingClientRect().right;
+      const scrollRight = header.closest(".table-scroll").getBoundingClientRect().right;
+      return right <= scrollRight + 1;
+    }), "The total cost column is reachable");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await hint.waitFor({ state: "hidden" });
   } finally {
     await page.close();
   }
@@ -272,7 +358,11 @@ async function main(files) {
     ? { channel: "chrome" } : { executablePath: process.env.PLAYWRIGHT_CHROME_EXECUTABLE });
   try {
     await checkLiveRollover(browser, files[0]);
-    for (const file of files) await checkDashboard(browser, file);
+    for (const file of files) {
+      await checkPolicyTableScrollHint(browser, file);
+      await checkBaselineMarker(browser, file);
+      for (const width of [1280, 390]) await checkDashboard(browser, file, width);
+    }
   } finally {
     await browser.close();
   }

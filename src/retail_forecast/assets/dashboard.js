@@ -62,6 +62,10 @@ function format(value, formatter = number) {
   return Number.isFinite(value) ? formatter.format(value) : dash;
 }
 
+function formatUnitRange(lower, upper) {
+  return `${format(lower, integer)} to ${format(upper, integer)}`;
+}
+
 function date(value, formatter = fullDate) {
   const parsed = new Date(value);
   return value && Number.isFinite(parsed.getTime()) ? formatter.format(parsed) : dash;
@@ -102,6 +106,20 @@ function row(parent, values, highlighted = false) {
     tr.append(cell);
   });
   parent.append(tr);
+}
+
+function savedOrderPlanUrl() {
+  const columns = ["sku", "review_week", "run_mode", "run_id", "on_hand", "eligible_inbound", "target_stock",
+    "order_quantity", "saved_order_status", "hold_reasons", "receipt_risk"];
+  const rows = skus.map(product => [
+    product.sku, summary.forecast_week, runMode, summary.run_id, product.on_hand, product.on_order, product.target_stock,
+    product.order_quantity, product.order_status, (product.hold_reasons || []).join("; "), product.receipt_risk
+  ]);
+  const csv = [columns, ...rows].map(values => values.map(value => {
+    const cell = String(value ?? "");
+    return /[,"\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+  }).join(",")).join("\r\n");
+  return URL.createObjectURL(new Blob(["\uFEFF", csv, "\r\n"], {type: "text/csv;charset=utf-8"}));
 }
 
 function addSvg(parent, tag, attributes, text) {
@@ -177,7 +195,7 @@ function demandChart(product) {
   }
   if (Number.isFinite(point)) {
     const marker = addSvg(svg, "circle", {cx: predictionX, cy: y(point), r: 6, class: "forecast-point"});
-    addSvg(marker, "title", {}, `${format(point)} units (${format(lower)} to ${format(upper)})`);
+    addSvg(marker, "title", {}, `${format(point, integer)} units (${formatUnitRange(lower, upper)})`);
   }
   addSvg(svg, "text", {x: predictionX, y: bottom + 19, "text-anchor": "middle", class: "chart-label"}, date(summary.forecast_week, monthDay));
 }
@@ -211,7 +229,9 @@ function policyChart() {
     const frontier = efficient.map(item => `${x(item.holding_cost)},${y(item.lost_unit_rate)}`).join(" ");
     addSvg(svg, "polyline", {points: frontier, class: "frontier"});
   }
-  for (const item of plotted) {
+  // Paint the unbuffered baseline last so nearby markers cannot cover it.
+  const markers = plotted.slice().sort((a, b) => Number(a.policy === "baseline") - Number(b.policy === "baseline"));
+  for (const item of markers) {
     const cx = x(item.holding_cost);
     const cy = y(item.lost_unit_rate);
     if (isMatchedPolicy(item)) {
@@ -327,7 +347,12 @@ function updateOrder() {
     ? product.order_quantity
     : trialOrder;
   const unavailableApproval = approvalHold(Date.now());
-  const state = inventoryIsTrial || !valid || unavailableApproval ? "hold" : snapshotOrderStatus(product, order);
+  let state = "hold";
+  if (valid && inventoryIsTrial && order === 0) {
+    state = "no_order";
+  } else if (valid && !inventoryIsTrial && !unavailableApproval) {
+    state = snapshotOrderStatus(product, order);
+  }
   const reasons = new Set(Array.isArray(product.hold_reasons) ? product.hold_reasons : []);
   if (unavailableApproval) reasons.add(unavailableApproval);
   if (state === "hold" && !inventoryIsTrial && !reasons.size) reasons.add("unverified_snapshot");
@@ -336,7 +361,7 @@ function updateOrder() {
   status.dataset.status = state;
   const [label, heading] = orderLabels[state];
   status.textContent = label;
-  write("order-heading", heading);
+  write("order-heading", inventoryIsTrial ? orderLabels.hold[1] : heading);
   $("hold-reasons").hidden = state !== "hold";
   write("hold-reasons", [...reasons].map(reason => name(reason, holdNames)).join(" / "));
   const scenario = state === "scenario_ready";
@@ -392,9 +417,10 @@ function renderProduct() {
   write("review-reason", dispositionHeading
     ? `Buyer decision on ${date(disposition.as_of)}. ${disposition.reason}`
     : product.review_reason || "Confirm the SKU is active and available before ordering.");
-  write("point-value", `${format(product.point)} units`);
+  const interval = formatUnitRange(product.lower, product.upper);
+  write("point-value", `${format(product.point, integer)} units`);
   write("interval-label", `${format(summary.interval_level, percent)} prediction interval`);
-  write("interval-value", `${format(product.lower)} to ${format(product.upper)} units`);
+  write("interval-value", `${interval} units`);
   write("target-stock", format(product.target_stock, integer));
   let source = product.inventory_source === "provided"
     ? "Saved inventory was supplied for this SKU."
@@ -415,7 +441,7 @@ function renderProduct() {
   const records = $("history-table");
   records.replaceChildren();
   history.forEach(item => row(records, [date(item.week), format(item.units), dash, dash]));
-  row(records, [date(summary.forecast_week), dash, format(product.point), `${format(product.lower)} to ${format(product.upper)}`], true);
+  row(records, [date(summary.forecast_week), dash, format(product.point, integer), interval], true);
   demandChart(product);
 }
 
@@ -432,6 +458,13 @@ function filterCatalog() {
   $("no-matches").hidden = Boolean(products.length);
   write("search-status", `${products.length} matching products`);
   renderProduct();
+}
+
+function updatePolicyTableScroll() {
+  const scroll = $("policy-table-scroll");
+  const overflow = scroll.scrollWidth > scroll.clientWidth;
+  $("policy-scroll-hint").hidden = !overflow;
+  scroll.tabIndex = overflow ? 0 : -1;
 }
 
 function renderPolicies() {
@@ -488,6 +521,7 @@ function renderPolicies() {
     );
   }
   policyChart();
+  updatePolicyTableScroll();
 }
 
 function renderMetrics() {
@@ -513,12 +547,17 @@ write("sku-count", Number.isFinite(summary.clean_skus) ? `${modeled} of ${format
 $("missing-data").hidden = Boolean(skus.length);
 if (skus.length) {
   $("planning").hidden = false;
+  $("saved-order-plan").href = savedOrderPlanUrl();
   const model = name(summary.planning_model || summary.model, modelNames);
   const {review_skus: reviews, review_zero_weeks: weeks, held_skus: holds} = summary;
   const noSales = Number.isFinite(weeks) ? `${format(weeks, integer)}+ consecutive weeks without sales` : "no recorded sales";
   const flagged = Number.isFinite(reviews)
     ? ` ${format(reviews, integer)} ${reviews === 1 ? "SKU" : "SKUs"} flagged for ${noSales}.` : "";
-  const held = Number.isFinite(holds) ? ` ${format(holds, integer)} ${holds === 1 ? "SKU" : "SKUs"} on hold.` : "";
+  const assumedBalances = runMode === "historical" && holds === skus.length && skus.every(item =>
+    item.hold_reasons?.includes("assumed_stock") && item.hold_reasons.includes("unverified_receipts"));
+  const holdContext = assumedBalances ? " because stock is assumed and receipts are unverified" : "";
+  const held = Number.isFinite(holds)
+    ? ` ${format(holds, integer)} ${holds === 1 ? "SKU" : "SKUs"} on hold${holdContext}.` : "";
   const expiry = runMode === "live" && validApprovalWindow
     ? ` Approval window ends ${utcDateTime.format(approvalExpiry)} UTC.` : "";
   write("planning-notice", `${model} snapshot. ${format(summary.service_quantile, percent)} protection target.${flagged}${held}${expiry}`);
@@ -578,6 +617,7 @@ if (typeof ResizeObserver !== "undefined") {
   const responsive = new ResizeObserver(entries => {
     for (const entry of entries) {
       if (entry.target.id === "policy-chart" && policies.length) policyChart();
+      if (entry.target.id === "policy-table-scroll") updatePolicyTableScroll();
       if (entry.target.id === "demand-chart") {
         const product = catalog.get(select.value);
         if (product) demandChart(product);
@@ -585,5 +625,8 @@ if (typeof ResizeObserver !== "undefined") {
     }
   });
   if (skus.length) responsive.observe($("demand-chart"));
-  if (policies.length) responsive.observe($("policy-chart"));
+  if (policies.length) {
+    responsive.observe($("policy-chart"));
+    responsive.observe($("policy-table-scroll"));
+  }
 }

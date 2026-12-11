@@ -293,6 +293,25 @@ def test_export_cannot_replace_the_producer_lock(tmp_path, current_time, publish
     assert not lock.exists()
 
 
+def test_buyer_worksheet_guides_missing_live_build(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    master = tmp_path / "items.csv"
+    master.write_text("SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failure:
+        main([
+            "export-approval", "--snapshot", "build-buyer/snapshot.json", "--active-output", "build-buyer",
+            "--item-master", master.name, "--output", "build-buyer/buyer-worksheet.csv",
+        ])
+
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "build-buyer/snapshot.json" in result.err.replace("\\", "/")
+    assert "Run the live build first" in result.err
+    assert not (tmp_path / "build-buyer").exists()
+
+
 @pytest.mark.parametrize(("records", "message"), [
     ("OTHER,0001,0002,SUP-1,1\n", "line 1, column 'sku': Add a row for 11111A"),
     ("11111A,0001,0002,SUP-1,2\n", "line 2, column 'unitspercase': Batch used 1"),

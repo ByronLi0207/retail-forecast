@@ -2,6 +2,15 @@
 
 Rebuild the historical demand forecasts, evaluate buying policies, and hand the buying team a dated purchase plan. Run these commands from the repository root with `uv` and Python 3.11 or 3.12.
 
+## Buying terms
+
+- **Review week** is the Monday immediately after the last complete sales week. Use it for the stock count and open-receipt check.
+- **Protection window** runs until an order placed at the following review could arrive. It covers the supplier lead time plus one week between reviews. Receipts due on the first day after that window do not reduce this order.
+- **Protection target** is the share of comparable sales totals the target stock is meant to cover across that window. Enter `0.90` for a 90% target. **Target stock** is the resulting number of units to cover with stock on hand, eligible receipts and the suggested order.
+- **Calibration** uses historical forecast errors to set the stock buffer. It only uses review dates for which all sales in the protection window are known.
+- **Receipt confirmation** means checking that the open purchase order list is complete as of the stock count, including when there are no open orders.
+- **On hold** means a saved suggestion needs checks before it can go into an approval queue. Historical builds can produce test orders. Current buys use the [checked live export](#build-and-export-the-live-plan).
+
 ## Pilot on retailer weekly sales
 
 The README command writes to `build/`. Use `--output` to save this forecast separately.
@@ -49,7 +58,7 @@ Use UTF-8 CSVs. Required headers are matched without regard to case or surroundi
 
 Supply one sales row per SKU for every consecutive Monday. Fill in missing counts and write `0` for observed weeks with no sales. End with the last fully observed week.
 
-Default settings need 48 complete weeks, with at least 16 for initial training, 16 for calibration and 16 for testing. Set `--calibration-weeks` and `--test-weeks` to change the evaluation windows. Each needs at least `max(4, lead_weeks + 1)` weeks, where the extra week is the review period. At least one test origin needs observed sales across the full protection window. For steadier annual comparisons, supply at least 52 weeks before calibration and testing.
+Default settings need 48 complete weeks, with at least 16 for initial training, 16 for calibration and 16 for testing. Set `--calibration-weeks` and `--test-weeks` to change the evaluation windows. Each needs at least four weeks and must cover the supplier lead time plus one week between reviews. At least one test review date needs actual sales for its entire protection window. For steadier annual comparisons, supply at least 52 weeks before calibration and testing.
 
 A modeled SKU needs a sale in the first eight training weeks and at least six training weeks with sales. The default cap is 80 SKUs per demand segment. Set `--skus-per-segment` to change it.
 
@@ -139,7 +148,7 @@ Cost flags use GBP per ending unit-week of inventory and GBP per unmet unit of s
 
 Pass `--sku-lead-times` with the dated inventory and weekly sales files. Use `sku,lead_weeks` with one row per modeled SKU and a lead time of 1 to 4 whole weeks. Optional `StoreCode` and `ItemNo` columns carry the original store and item keys into the review file. The keys keep their leading zeros. In Excel, import identifier columns as Text to keep the zeros on numeric-only codes.
 
-For a multi-store export, combine the store and item into a unique SKU such as `DEMO01-001200` in every planning input. Sum receipts for the same SKU and due week. The mixed-lead run accepts ISO dates, year/month/day and US month/day/year in input CSVs. Use Monday dates and keep the command's receipt attestation date in ISO format.
+For a multi-store export, combine the store and item into a unique SKU such as `DEMO01-001200` in every planning input. Sum receipts for the same SKU and due week. The per-SKU lead time run accepts ISO dates, year/month/day and US month/day/year in input CSVs. Use Monday dates for weekly records and pass `--receipts-complete-as-of` in `YYYY-MM-DD` format.
 
 Run this example with the bundled synthetic data.
 
@@ -174,7 +183,7 @@ Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishme
 
 | File in the output directory | What to check |
 | --- | --- |
-| `index.html` | Open the offline dashboard for forecasts, order suggestions and policy comparisons. |
+| `index.html` | Open the offline dashboard for forecasts, order suggestions and policy comparisons. Download a CSV of the saved order plan from **SKU planning**. |
 | `purchase_plan.csv` | Check target stock, suggested quantities, hold reasons and projected shortages, even for SKUs with zero units to order. |
 | `order_ready.csv` | See eligible positive live orders with the run ID and UTC expiration. Generate a fresh CSV from the active run with `export-approval` before ordering. |
 | `scenario_queue.csv` | See eligible positive quantities for historical or synthetic exercises. |
@@ -221,15 +230,15 @@ See build-summary/run_audit.json for input checks and run settings.
 
 Prepare [dated stock and receipt files](#format-the-input-files). Use one stock row per SKU and one receipt row per SKU and due Monday. Sum multiple receipts for the same SKU and week. Reconcile receipts already due before measuring usable stock. Each modeled SKU with inbound needs a dated stock row.
 
-Pass the stock file with `--inventory` and the complete open ledger with `--inbound`. Use `--receipts-complete-as-of` to confirm the ledger includes all outstanding receipts at review. For zero outstanding receipts, replace `--inbound` and its file path with `--no-open-receipts` and keep `--receipts-complete-as-of`. An unattested ledger holds the order. An attested ledger needs a positive receipt row or the explicit zero confirmation. Reconcile extra rows in `stock_exclusions.csv`.
+Pass the stock file with `--inventory` and the complete list of open receipts with `--inbound`. Use `--receipts-complete-as-of` to confirm the list includes all outstanding receipts at review. Without confirmation, the order stays on hold. If no receipts have a positive quantity, replace `--inbound` and its file path with `--no-open-receipts` and keep `--receipts-complete-as-of`. Reconcile extra rows in `stock_exclusions.csv`.
 
-Inbound due before the exclusive protection end reduces the suggested order. A `due_week` receipt must be due after the review Monday. An `expected_date` receipt may still be open on the review Monday. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
+Inbound due within the [protection window](#buying-terms) reduces the suggested order. A `due_week` receipt must be due after the review Monday. An `expected_date` receipt may still be open on the review Monday. Both dates appear in the dashboard and API. The plan lists later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit records checksums for the submitted CSVs so you can verify which files were used.
 
 The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside the protection window it repeats the current weekly point forecast and flags shortages before a future arrival. Weekly receipts are applied at the start of the due Monday. [Actual arrival dates](#plan-with-actual-arrival-dates) use a daily estimate. The projection uses saved stock and receives no new proposed order. It can warn even when the aggregate position produces zero units to order. In a live run, any positive receipt for a SKU absent from the sales file holds the whole approval queue. Correct the code or reconcile and refresh the sales and receipt ledgers, then rerun. Receipts for known sales SKUs excluded from modeling are listed separately and do not cause that hold.
 
-Run the [sample purchase plan](../README.md#build-a-sample-purchase-plan) to try dated stock and receipts. The review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the exclusive cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week.
+Run the [sample purchase plan](../README.md#build-a-sample-purchase-plan) to try dated stock and receipts. The review is December 30, 2024. With the default one-week lead, the January 6 receipt counts. January 13 is the first day after the protection window. The suggested quantity is target stock minus on-hand stock and eligible inbound, with a minimum of zero. The review flag appears after eight consecutive weeks without recorded sales and includes the last week with a sale.
 
-The historical example writes a 361-unit suggestion for PANTRY-LG to `scenario_queue.csv`. The eligibility rule requires dated stock, verified receipts, no activity hold and sufficient protection calibration. The selected policy needs at least four distinct settled origins. For `n` residuals at target probability `q`, the rank `ceil((n + 1) * q)` must fit within the pool. The advisory calculation remains visible when a check fails. An eligible zero calculation is labeled No order needed and is absent from both exports.
+The historical example writes a 361-unit suggestion for PANTRY-LG to `scenario_queue.csv`. To enter that queue, an item needs a dated stock count, confirmed receipts, no unresolved activity hold and enough historical errors to support the selected protection target. At least four distinct review dates must have actual sales for their full protection windows. A higher target can require more history. The suggestion stays visible for review when a check fails. An eligible calculation of zero shows **No order needed** and is absent from both queues. See the [exact approval rules](../METHODOLOGY.md#weekly-buying-replay).
 
 ### Confirm there are no open receipts
 
@@ -377,7 +386,7 @@ CAFE02-001200,2026-12-07,120,2026-12-14T07:00:00Z
 
 For a retailer batch, use your own [sales, dated stock and open receipts](#format-the-input-files) and [verified availability](#run-the-current-weeks-approval-queue). Set `--receipts-complete-as-of` to the current review Monday in your business timezone. Include lead times and pack rules if you have them.
 
-Run the export just before buyer review. Pass the buyer's current output directory with `--active-output` and use its `snapshot.json` alias. Each successful live build has a unique `run_id` and supersedes the previous build even during the same review week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a copied or superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI stages the CSV next to its destination and replaces the prior file only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
+Run the export just before buyer review. Pass the buyer's current output directory with `--active-output` and use the `snapshot.json` in that directory. Each successful live build gets a unique `run_id` and replaces the previous build as the one to review, even during the same week. Use a checked file only while its run is active and before its `approval_expires_at` time. The dashboard status is advisory because its offline copy cannot detect later builds. The export exits with code 1 for a copied or superseded batch, a stale or future-dated snapshot, a historical snapshot, or a live ledger still needing reconciliation. With `--output`, the CLI replaces the prior CSV only after validation succeeds. An older file left after a failed export is a record of its original run. Confirm supplier timing, pack sizes and minimums before placing an order.
 
 ### Make a buyer worksheet by supplier
 
@@ -476,7 +485,7 @@ curl -fsS 'http://127.0.0.1:8001/v1/skus/PANTRY-LG?on_hand=24&on_order=12'
 
 The API reloads a successfully replaced snapshot at the same alias. A server pinned to a replaced live run keeps serving its saved data and puts its approvals on hold. The static dashboard opens directly from the output directory's `index.html`. The published-demo entry point is `docs/index.html` and can be hosted on GitHub Pages as static content.
 
-In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. The on-hand limit is 999,999,999 and the inbound limit is 3,999,999,996, the maximum over four eligible receipt weeks. Use **Reset to snapshot** to restore saved values. When you switch items, the new item starts with its snapshot values. The API marks overrides as scenario inventory and retains the saved source, stock date and activity review information. Both interfaces hold what-if quantities.
+In the dashboard, enter on-hand and eligible inbound counts at the displayed review date to try an order. The on-hand limit is 999,999,999 and the inbound limit is 3,999,999,996, the maximum over four eligible receipt weeks. Use **Reset** to restore saved values. When you switch items, the item starts with its saved values. The API marks overrides as scenario inventory and retains the saved source, stock date and activity review information. What-if quantities are for review only. **Download saved order plan (CSV)** includes all items with their saved quantities and statuses. For buyer approval, use the [checked live export](#build-and-export-the-live-plan).
 
 ## Run the same snapshot in Docker
 
@@ -510,7 +519,7 @@ See how the [rolling test and calibration](../METHODOLOGY.md#forecast-and-uncert
 
 An out-of-stock week can look like a quiet week in the sales data. Use [verified availability](#screen-verified-stockouts) to screen affected SKUs. Coverage is measured across SKUs and weeks and can vary by SKU.
 
-Replay costs are examples. Actual savings depend on your costs, lead times and pack sizes. Historical runs write test orders. Use current stock and verified availability for a [checked live export](#run-the-current-weeks-approval-queue).
+Replay costs are examples. Actual savings depend on your costs, lead times and pack sizes. Historical runs write test orders. Use current stock and verified availability for a [checked live export](#build-and-export-the-live-plan).
 
 ## Recover a failed run
 

@@ -302,7 +302,13 @@ def write_approval_export(
     """Validate a live generation and optionally publish a buyer worksheet."""
     if item_master is not None and output is None:
         raise ValueError("Pass --output with a .csv or .md file for the buyer worksheet.")
-    source = snapshot_path.resolve(strict=True)
+    try:
+        source = snapshot_path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"{snapshot_path}: Snapshot file missing. Run the live build first, then pass its snapshot.json "
+            "with --snapshot and its output directory with --active-output."
+        ) from exc
     if source.name != "snapshot.json" or source.parent.parent.name != ".runs":
         raise ValueError("Use the current build's snapshot.json. A standalone copy cannot be checked.")
     if active_output is None:

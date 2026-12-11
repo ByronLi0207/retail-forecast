@@ -36,8 +36,11 @@
     <p class="notice" id="missing-data" hidden>No forecast snapshot was included in this export.</p>
     <section id="planning" hidden aria-labelledby="planning-title">
       <div class="section-heading">
-        <h2 id="planning-title">SKU planning</h2>
-        <p id="planning-notice"></p>
+        <div>
+          <h2 id="planning-title">SKU planning</h2>
+          <p id="planning-notice"></p>
+        </div>
+        <a id="saved-order-plan" download="saved-order-plan.csv">Download saved order plan (CSV)</a>
       </div>
       <div class="panel sku-controls">
         <div>
@@ -159,7 +162,8 @@
         </div>
         <div class="chart" id="policy-chart"></div>
         <p id="policy-sensitivity" class="policy-note"></p>
-        <div class="table-scroll">
+        <p id="policy-scroll-hint" class="policy-scroll-hint" hidden>Scroll horizontally to see holding and total costs.</p>
+        <div class="table-scroll" id="policy-table-scroll" role="region" aria-label="Policy comparison table">
           <table>
             <caption class="visually-hidden">Simulated outcomes by replenishment policy</caption>
             <thead><tr><th scope="col">Policy</th><th scope="col">Protection target</th><th scope="col">Stockout weeks</th><th scope="col">Simulated unmet sales units (%)</th><th scope="col">Holding</th><th scope="col">Total cost</th></tr></thead>

@@ -105,7 +105,7 @@ section + section { margin-top: 3rem; }
   margin-bottom: 1rem;
 }
 .section-heading p, .card-heading p { margin-top: .28rem; }
-.section-heading > p { font-size: .92rem; }
+.section-heading > p, #planning-notice { font-size: .92rem; }
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -318,6 +318,7 @@ tbody th { font-weight: 600; }
   margin: .45rem 0 1rem;
 }
 .policy-note:empty { display: none; }
+.policy-scroll-hint { margin-bottom: .45rem; color: var(--muted); font-size: .85rem; }
 .small-note { padding-top: .75rem; margin-top: .4rem; border-top: 1px solid var(--line); }
 .assumptions { max-width: 34rem; }
 .segment-control { min-width: min(13rem, 100%); }
