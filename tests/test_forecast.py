@@ -21,6 +21,75 @@ def predict(panel):
     return run_forecast(panel, calibration_weeks=10, test_weeks=4, lead_weeks=2)
 
 
+def synthetic_demand_panel(seed, *, steady, low_volume, intermittent):
+    rng = np.random.default_rng(seed)
+    weeks = pd.date_range("2024-01-01", periods=52, freq="W-MON")
+    skus = {
+        "steady": steady,
+        "low_volume": low_volume,
+        "intermittent": intermittent,
+    }
+    sales = np.hstack([
+        rng.poisson(90, (len(weeks), steady)),
+        rng.poisson(3, (len(weeks), low_volume)),
+        rng.binomial(1, 0.3, (len(weeks), intermittent))
+        * (1 + rng.poisson(5, (len(weeks), intermittent))),
+    ])
+    names = [f"{group}:{index}" for group, count in skus.items() for index in range(count)]
+    return (
+        pd.DataFrame(sales, index=weeks, columns=names)
+        .rename_axis("week")
+        .reset_index()
+        .melt(id_vars="week", var_name="sku", value_name="units")
+    )
+
+
+def winning_backtest(panel):
+    result = run_forecast(panel)
+    return result.backtest.loc[result.backtest["model"].eq(result.model)]
+
+
+def test_weekly_interval_coverage_by_demand_pattern():
+    backtest = pd.concat([
+        winning_backtest(synthetic_demand_panel(seed, steady=5, low_volume=3, intermittent=5))
+        for seed in range(1000, 1004)
+    ])
+    patterns = backtest["sku"].str.split(":").str[0]
+    assert np.isfinite(backtest[["lower", "upper"]].to_numpy()).all()
+    covered = backtest["actual"].between(backtest["lower"], backtest["upper"])
+    coverage = covered.groupby(patterns).mean()
+    assert coverage.between(0.80, 0.97).all(), coverage.to_dict()
+    # Aggregate steady coverage can hide overly wide intervals in the mixed-volume segment.
+    steady = backtest.loc[patterns.eq("steady")]
+    by_segment = covered.loc[patterns.eq("steady")].groupby(steady["segment"]).mean()
+    assert by_segment.between(0.80, 0.97).all(), by_segment.to_dict()
+
+
+def test_steady_sku_coverage_and_stock_target_with_low_volume_neighbors():
+    backtest = pd.concat([
+        winning_backtest(synthetic_demand_panel(seed, steady=1, low_volume=4, intermittent=3))
+        for seed in range(1000, 1004)
+    ])
+    steady = backtest.loc[backtest["sku"].eq("steady:0")]
+    coverage = steady["actual"].between(steady["lower"], steady["upper"]).mean()
+    settled = steady.dropna(subset=["protection_actual"])
+    assert np.isfinite(settled["protection_q90"]).all()
+    excess = settled["protection_q90"].sum() / settled["protection_actual"].sum() - 1
+    assert 0.80 <= coverage <= 0.97 and 0 <= excess <= 0.25, (coverage, excess)
+
+
+def test_isolated_intermittent_sku_has_intervals_after_eight_calibration_weeks():
+    panel = synthetic_demand_panel(1000, steady=5, low_volume=0, intermittent=1)
+    result = run_forecast(panel, calibration_weeks=8)
+    backtest = result.backtest.loc[result.backtest["sku"].eq("intermittent:0")]
+    current = result.current.loc[result.current["sku"].eq("intermittent:0")]
+    assert backtest["segment"].eq("intermittent").all()
+    assert np.isfinite(backtest[["lower", "upper"]].to_numpy()).all()
+    assert np.isfinite(current[["lower", "upper"]].to_numpy()).all()
+    assert backtest["calibration_pool"].eq("global").all()
+    assert backtest["calibration_n"].eq(48).all()
+
+
 def test_target_week_actuals_and_operational_quantiles():
     panel = sample_panel()
     result = predict(panel)
@@ -67,11 +136,11 @@ def test_cumulative_errors_only_enter_pool_after_full_horizon_is_observed():
     assert rows.loc["A", "protection_actual"] == 97
     assert rows.loc["B", "protection_actual"] == 14
     assert rows.loc["C", "protection_actual"] == 11
-    # Two of the ten origins are still open. A and B share regular sales errors, C uses its own.
-    assert rows["protection_calibration_n"].to_dict() == {"A": 16, "B": 16, "C": 8}
+    # Two of the ten origins are still open. All three SKUs contribute eight settled errors each.
+    assert rows["protection_calibration_n"].eq(24).all()
     assert (rows["protection_calibration_weeks"] == 8).all()
-    assert rows["protection_calibration_pool"].eq("demand_class").all()
-    assert rows["calibration_n"].to_dict() == {"A": 20, "B": 20, "C": 10}
+    assert rows["protection_calibration_pool"].eq("global").all()
+    assert rows["calibration_n"].to_dict() == {"A": 20, "B": 20, "C": 30}
     assert operational.groupby("week")["protection_actual"].count().tolist() == [3, 3, 0, 0]
 
 
@@ -88,7 +157,10 @@ def test_mixed_leads_score_each_sku_on_its_own_settled_horizon():
     assert first["protection_point"].to_dict() == {"A": 100.5, "B": 4.5, "C": 5.5}
     assert first["protection_actual"].to_dict() == {"A": 97, "B": 7, "C": 0}
     assert first["protection_calibration_weeks"].to_dict() == {"A": 8, "B": 10, "C": 9}
-    assert first["protection_calibration_n"].to_dict() == {"A": 16, "B": 20, "C": 9}
+    assert first["protection_calibration_n"].to_dict() == {"A": 24, "B": 20, "C": 27}
+    assert first["protection_calibration_pool"].to_dict() == {
+        "A": "global", "B": "demand_class", "C": "global",
+    }
     assert benchmark.groupby("week")["protection_actual"].count().tolist() == [3, 3, 2, 1]
     assert result.diagnostics["protection_weeks_by_sku"] == {"A": 3, "B": 1, "C": 2}
     assert "protection_weeks" not in result.diagnostics
@@ -131,13 +203,13 @@ def test_incomplete_weekly_grid_is_rejected():
         predict(sample_panel().iloc[1:])
 
 
-def test_too_few_residuals_leaves_weekly_interval_unavailable():
+def test_one_sku_has_finite_intervals_with_too_few_residuals_for_the_nominal_rank():
     panel = sample_panel().query("sku == 'A'")
     result = run_forecast(panel, calibration_weeks=3, test_weeks=4)
-    assert result.backtest["lower"].isna().all()
-    assert result.backtest["upper"].isna().all()
-    assert result.metrics["n_intervals"].eq(0).all()
-    assert result.metrics["coverage"].isna().all()
+    assert np.isfinite(result.backtest[["lower", "upper"]].to_numpy()).all()
+    assert np.isfinite(result.current[["lower", "upper"]].to_numpy()).all()
+    assert result.metrics["n_intervals"].eq(4).all()
+    assert result.metrics["coverage"].notna().all()
     operational = result.backtest.query("model == @result.model")
     assert np.isfinite(operational["protection_q95"]).all()
 
@@ -148,8 +220,8 @@ def test_trailing_mean_benchmarks_four_prior_weeks_and_remains_outside_model_sel
     benchmark = result.backtest.query("model == 'trailing_mean' and sku == 'B'").iloc[0]
     assert benchmark.point == 4.5
     assert benchmark.protection_point == 13.5
-    assert benchmark.protection_calibration_n == 16
-    assert benchmark.protection_calibration_pool == "demand_class"
+    assert benchmark.protection_calibration_n == 24
+    assert benchmark.protection_calibration_pool == "global"
     assert benchmark.protection_q85 > benchmark.protection_q50
     assert len(result.current.query("model == 'trailing_mean'")) == 3
     scores = result.metrics.query("model == 'trailing_mean'")

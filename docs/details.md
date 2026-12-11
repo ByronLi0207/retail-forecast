@@ -8,35 +8,35 @@
 
 A buying team can look up a SKU, see its recent sales and next-week prediction interval, and enter on-hand and inbound units to test an order. For offline use, open `docs/index.html` from your local copy of this repository. The analyst can run the same workflow on the public benchmark or a retailer's weekly sales file.
 
-In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inbound. The indicative order becomes 1,631 units and stays on hold as a what-if. Use Reset to return to the saved snapshot, then open SKU 37410 to see an activity hold and the item's last sale week.
+In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inbound. The indicative order becomes 1,311 units and stays on hold as a what-if. Use Reset to return to the saved snapshot, then open SKU 37410 to see an activity hold and the item's last sale week.
 
 ### Reproduce the dated pilot
 
-Build the [sample purchase plan](../README.md#build-a-sample-purchase-plan) and check `build-pilot/scenario_queue.csv`. The synthetic inputs produce a 185-unit suggestion for PANTRY-LG on 2024-12-30 and an empty live approval queue. The runbook covers [receipt attestation](runbook.md#supply-inventory-and-availability-inputs) and [serving the same snapshot](runbook.md#serve-the-buying-snapshot).
+Build the [sample purchase plan](../README.md#build-a-sample-purchase-plan) and check `build-pilot/scenario_queue.csv`. The synthetic inputs produce a 182-unit suggestion for PANTRY-LG on 2024-12-30 and an empty live approval queue. The runbook covers [receipt attestation](runbook.md#supply-inventory-and-availability-inputs) and [serving the same snapshot](runbook.md#serve-the-buying-snapshot).
 
 ## Results from the public data run
 
-The table shows how five order settings would have performed on past sales. Forecast Q85 is the demo default. Q85 aims to stock enough to cover sales over the supplier lead time plus one week between reviews in 85% of cases. At that level, the forecast cost GBP 2,486 more in the simulation than the four-week average with extra stock to cover forecast errors.
+The table shows how five order settings would have performed on past sales. Forecast Q85 is the demo default. Q85 aims to stock enough to cover sales over the supplier lead time plus one week between reviews in 85% of cases. At that level, the forecast cost GBP 1,694 more in the simulation than the four-week average with extra stock to cover forecast errors.
 
 | Replenishment replay | Simulated unmet sales units | SKU-weeks with a stockout | Holding cost | Total modeled cost |
 | --- | ---: | ---: | ---: | ---: |
 | Four-week mean, unbuffered | 27.8% | 21.8% | GBP 21,347 | GBP 192,471 |
-| Four-week mean, buffered Q85 | 11.7% | 9.7% | GBP 49,668 | GBP 121,746 |
-| Forecast Q85 (default) | 12.6% | 10.6% | GBP 46,627 | GBP 124,232 |
-| Four-week mean, buffered Q90 | 8.2% | 6.6% | GBP 67,058 | GBP 117,317 |
-| Forecast Q90 | 9.2% | 7.1% | GBP 61,977 | GBP 118,604 |
+| Four-week mean, buffered Q85 | 12.6% | 10.6% | GBP 51,855 | GBP 129,567 |
+| Forecast Q85 (default) | 13.3% | 11.0% | GBP 49,245 | GBP 131,261 |
+| Four-week mean, buffered Q90 | 8.7% | 7.1% | GBP 68,829 | GBP 122,442 |
+| Forecast Q90 | 9.3% | 7.7% | GBP 65,431 | GBP 122,521 |
 
-Forecast Q85 cost GBP 68,239 (35.5%) less in the replay than the unbuffered four-week mean. That comparison changes both the forecast and the buffer. At GBP 0.75 per simulated unmet sales unit, Forecast Q85 had the lowest modeled cost. At the example rate of GBP 1.50, the buffered four-week mean at Q90 had the lowest modeled cost and left 8.2% of simulated sales units unmet. Both scenarios charge GBP 0.08 per ending unit-week. The forecast's Q85 target covered 83.2% of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](../results/policy-frontier.csv) and [calibration and cost sensitivity audit](../results/run-audit.json).
+Forecast Q85 cost GBP 61,211 (31.8%) less in the replay than the unbuffered four-week mean. That comparison changes both the forecast and the buffer. At GBP 0.75 per simulated unmet sales unit, Forecast Q85 had the lowest modeled cost. At the example rate of GBP 1.50, the buffered four-week mean at Q90 had the lowest modeled cost and left 8.7% of simulated sales units unmet. Both scenarios charge GBP 0.08 per ending unit-week. The forecast's Q85 target covered 82.9% of 3,600 settled two-week sales totals. Actual replay service depends on arrivals and available stock. See the [policy table](../results/policy-frontier.csv) and [calibration and cost sensitivity audit](../results/run-audit.json).
 
 For a trial, enter your own holding and shortage costs. Decide what share of sales you can afford to miss. Of the settings with a buffer, choose the cheapest one that met your limit on earlier weeks. If costs tie, choose the setting that misses fewer sales. Fix that setting, the forecast at the same ordering level and your current buying rules before testing on newer weeks you set aside.
 
-The default run evaluates 240 of 4,675 cleaned SKUs over 16 weekly origins, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored 55.7% WAPE versus 57.8% for the trailing four-week mean, with 0.83 MASE. The nominal 90% intervals covered 90.0% of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound 7.7% of the time and fell below the lower bound 2.2% of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](../results/forecast-metrics.csv) cover all four methods and demand segments.
+The default run evaluates 240 of 4,675 cleaned SKUs over 16 weekly origins, from the week starting August 15 through the week starting November 28, 2011. Exponential smoothing won the earlier calibration-period candidate comparison. It scored 55.7% WAPE versus 57.8% for the trailing four-week mean, with 0.83 MASE. The nominal 90% intervals covered 89.6% of the 3,840 forecasts with valid bounds. Actuals exceeded the upper bound 8.5% of the time and fell below the lower bound 1.8% of the time. WAPE is total absolute forecast error divided by total observed units. The [generated metrics](../results/forecast-metrics.csv) cover all four methods and demand segments.
 
 | Held-out segment | Observed units | Valid intervals | WAPE | MASE | Coverage | Above upper | Mean width |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| High volume | 380,414 | 1,280 | 53.5% | 0.69 | 89.7% | 8.8% | 636 units |
-| Long tail | 22,240 | 1,280 | 87.2% | 0.75 | 91.0% | 7.7% | 52 units |
-| Intermittent | 8,266 | 1,280 | 71.6% | 1.04 | 89.4% | 6.8% | 10 units |
+| High volume | 380,414 | 1,280 | 53.5% | 0.69 | 89.7% | 9.4% | 616 units |
+| Long tail | 22,240 | 1,280 | 87.2% | 0.75 | 90.1% | 9.1% | 47 units |
+| Intermittent | 8,266 | 1,280 | 71.6% | 1.04 | 89.1% | 7.1% | 8 units |
 
 High-volume items account for 92.6% of the 410,920 units in aggregate WAPE. On the same 1,280 intermittent SKU-weeks, exponential smoothing scored 71.6% WAPE and 1.044 MASE versus 71.7% WAPE and 1.034 MASE for the four-week mean.
 

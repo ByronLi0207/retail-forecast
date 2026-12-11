@@ -42,11 +42,11 @@ Historical run for the week of 2025-03-24.
 8 SKUs are on hold because no stock counts were supplied. See build-coffee/forecasts.csv for unit forecasts.
 Open build-coffee/index.html for the dashboard.
 Modeled 8 SKUs. Rolling test from 2024-12-02 to 2025-03-17.
-Observed coverage of the nominal 90% weekly interval for gradient_boosting was 90.6%.
+Observed coverage of the nominal 90% weekly interval for gradient_boosting was 88.3%.
 The purchase plan uses gradient_boosting at the 85% ordering quantile.
 See build-coffee/run_audit.json for input checks and run settings.
 sku,week,model,point,lower,upper
-AMERICANO,2025-03-24,gradient_boosting,23.0498209,0,48.3875215
+AMERICANO,2025-03-24,gradient_boosting,23.0498209,0,52.05079102
 model,segment,n,observed_units,wape
 gradient_boosting,all,128,1188,0.3872950951
 trailing_mean,all,128,1188,0.3648989899

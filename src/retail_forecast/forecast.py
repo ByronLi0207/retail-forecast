@@ -17,7 +17,8 @@ SEGMENTS = ("high_volume", "long_tail", "intermittent")
 DEFAULT_POLICY_QUANTILES = (0.50, 0.65, 0.75, 0.85, 0.90, 0.95)
 NOMINAL_COVERAGE = 0.90
 SEASON_LENGTH = 52
-MIN_SEGMENT_RESIDUALS = 20
+SCALE_WEEKS = 13
+MIN_CALIBRATION_RESIDUALS = 20
 
 
 @dataclass
@@ -127,20 +128,20 @@ def _seasonal(demand, recent_mean, origin, horizon):
 
 
 def _calibration_pool(errors, in_segment, in_demand_class):
+    """Broaden the comparison group until it supplies enough settled errors."""
     group = errors[:, in_segment].ravel()
-    if len(group) >= MIN_SEGMENT_RESIDUALS:
+    if len(group) >= MIN_CALIBRATION_RESIDUALS:
         return np.sort(group), "segment"
-    if in_demand_class.all():
-        return np.sort(errors.ravel()), "global"
-    return np.sort(errors[:, in_demand_class].ravel()), "demand_class"
+    group = errors[:, in_demand_class].ravel()
+    if len(group) >= MIN_CALIBRATION_RESIDUALS and not in_demand_class.all():
+        return np.sort(group), "demand_class"
+    return np.sort(errors.ravel()), "global"
 
 
-def _interval(point, width, errors):
-    """Use the corrected conformal rank; return missing when no finite rank exists."""
-    rank = ceil((len(errors) + 1) * NOMINAL_COVERAGE)
-    if rank > len(errors):
-        return np.full_like(point, np.nan), np.full_like(point, np.nan)
-    radius = errors[rank - 1] * width
+def _interval(point, scale, errors):
+    """Use the largest available score when the corrected rank is out of reach."""
+    rank = min(len(errors), ceil((len(errors) + 1) * NOMINAL_COVERAGE))
+    radius = errors[rank - 1] * scale
     return np.maximum(0.0, point - radius), point + radius
 
 
@@ -301,13 +302,16 @@ def run_forecast(
     four-week mean is a benchmark outside model selection. MASE uses a fixed per-SKU
     one-week naive scale from the initial training window. A zero scale is undefined.
 
-    Intervals use normalized absolute out-of-sample errors with the finite-sample
-    conformal rank. Protection quantiles instead use signed direct-horizon errors,
+    Intervals scale absolute out-of-sample errors by each SKU's recent sales
+    variability and cap the corrected conformal rank at the largest score.
+    Protection quantiles instead use signed direct-horizon errors,
     whose complete actuals become eligible only once the full horizon has passed.
     Protection calibration weeks count distinct settled origins in that dense panel pool.
     SKU lead times override the default lead time and add one week for review.
-    Each protection horizon pools residuals across SKUs with similar sales frequency
-    at that horizon, even when their own lead times differ.
+    Both use errors from the sales segment, then from items with similar sales
+    frequency, then from all SKUs if smaller groups supply too few errors.
+    Each protection horizon calibrates across the same panel of SKUs even when
+    their own lead times differ.
     Reported coverage is empirical because panel errors may be serially and
     cross-sectionally dependent.
 
@@ -338,7 +342,7 @@ def run_forecast(
     actual = demand.to_numpy()
     previous = demand.reindex(dates).shift(1)
     recent_mean = previous.rolling(TRAILING_MEAN_WEEKS).mean().to_numpy()
-    scales = previous.rolling(13, min_periods=1).mean().clip(lower=1.0).to_numpy()
+    scales = previous.rolling(SCALE_WEEKS, min_periods=1).std(ddof=0).clip(lower=1.0).to_numpy()
     ses = previous.ewm(alpha=0.3, adjust=False).mean().to_numpy()
     design = _forecast_inputs(demand, dates)
     mase_scale = np.abs(np.diff(actual[:start], axis=0)).mean(axis=0)
@@ -421,7 +425,7 @@ def run_forecast(
         "selection": selection,
         "nominal_coverage": NOMINAL_COVERAGE,
         "calibration_weeks": calibration_weeks,
-        "minimum_segment_residuals": MIN_SEGMENT_RESIDUALS,
+        "minimum_segment_residuals": MIN_CALIBRATION_RESIDUALS,
         **horizon_diagnostics,
         "policy_quantiles": list(policy_quantiles),
         "protection_quantile_metrics": _protection_diagnostics(backtest, winner, policy_quantiles),

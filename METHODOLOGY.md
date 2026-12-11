@@ -71,29 +71,41 @@ See the [rolling-origin and forecast accuracy methods in
 Forecasting: Principles and Practice](https://otexts.com/fpp3/toolbox.html)
 and the [scikit-learn estimator reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html).
 
-For each candidate, calculate each available earlier out-of-sample absolute
-weekly forecast error and divide it by the associated SKU's trailing 13-week
-mean, floored at one unit. At a new origin, pool these normalized errors from
-the most recent calibration-length window of completed origins within the demand
-segment. If a segment has fewer than 20 values, pool errors by sales frequency.
-High-volume and long-tail SKUs share a regular-sales pool. Intermittent SKUs use
-only intermittent errors. The fallback is labeled `demand_class` for a mixed
-catalog and `global` if the catalog consists entirely of SKUs in that class.
-The nominal 90% interval uses the sorted score at rank
-`ceil(0.90 * (n + 1))` times the current SKU scale, added to and subtracted from the
-point forecast with a lower bound of zero. If that rank exceeds the pool size,
-the interval is unavailable. The finite-sample rank follows split conformal
-calibration. Here the forecast errors are dependent across time and SKUs and the
-models update between origins, so coverage is assessed empirically.
+For each model, divide the absolute weekly forecast error by the population
+standard deviation of that SKU's last 13 completed sales weeks at the time of
+the forecast. Use the available weeks if there are fewer than 13 and apply
+a minimum scale of one unit. Scaling by recent variability
+makes errors comparable across items with different amounts of week-to-week
+variation. The pool draws from the most recent completed forecast origins
+within the configured calibration window.
+
+Use the SKU's demand segment if it supplies at least 20 errors (`segment`).
+Otherwise try all items with the same sales frequency (`demand_class` in a
+mixed catalog). High-volume and long-tail items count as regular sellers and
+intermittent items form the other group. If that pool also has fewer than 20
+errors, use all available errors across the catalog (`global`). The all-item
+pool is also labeled `global` when it is the same as the sales-frequency pool.
+With 16 weekly calibration origins, a two-item segment supplies 32 errors and
+a one-item segment supplies 16. Shorter windows or fewer settled origins can
+trigger the fallback for larger segments.
+
+The nominal 90% weekly interval uses the sorted score at rank
+`min(n, ceil(0.90 * (n + 1)))` for a pool of `n` errors. Multiply the score by
+the current SKU scale, add and subtract the resulting radius from the point
+forecast, and floor the lower bound at zero. With fewer than nine errors the
+largest available score determines the range, and realized coverage can vary
+substantially with so little evidence. Dependence across weeks and SKUs and
+model updates between origins also make coverage an empirical measure.
 See [A Gentle Introduction to Conformal Prediction](https://arxiv.org/abs/2107.07511)
-for the standard rank and exchangeability assumptions.
+for the standard rank and [Distribution-Free Predictive Inference for Regression](https://arxiv.org/abs/1604.04173)
+for locally scaled errors.
 
 For replenishment, the target is the **sum** of sales over `lead_weeks + 1` weeks.
 The selected method supplies a cumulative point forecast. Exponential smoothing
 projects its level over the horizon, seasonal naive sums the aligned historical
 weeks, and the booster can fit the cumulative target directly with eligible
 historical labels. Signed cumulative residuals use the same pooling rules
-and rescale by horizon times the recent weekly mean (floored at one).
+and use the protection horizon in weeks times the same weekly variability scale.
 An origin contributes a residual only once the **last** week in its cumulative
 window has finished. Each policy takes the empirical residual quantile at
 rank `ceil(q * n)`, adds it back to the cumulative point forecast, and floors at
@@ -102,7 +114,7 @@ the impact of dependence within the horizon. Calibration counts and pool names
 are available on forecast rows. The audit reports hit rates and pinball loss
 for each quantile by segment and overall on fully observed test windows.
 The buffered four-week mean projects the prior-four-week average over the
-same protection horizon, and uses the same calibration window, segment pooling,
+same protection horizon, and uses the same calibration window, pooling rules,
 scale, residual rank and maturity rules as the selected forecast. Each method
 calibrates using its own errors.
 

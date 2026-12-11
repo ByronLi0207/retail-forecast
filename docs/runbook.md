@@ -41,7 +41,7 @@ uv sync --locked
 uv run --locked retail-forecast run
 ```
 
-With no input files, the first run downloads the public UCI Online Retail II archive (43.5 MiB, CC BY 4.0) to `.cache/data/` and verifies its SHA-256 digest. Later runs reuse the verified archive. Pass `--cache .cache/retail-data` to use another directory. The benchmark covers 240 SKUs over 16 test weeks. Its nominal 90% intervals contained 90.0% of 3,840 held-out weekly observations.
+With no input files, the first run downloads the public UCI Online Retail II archive (43.5 MiB, CC BY 4.0) to `.cache/data/` and verifies its SHA-256 digest. Later runs reuse the verified archive. Pass `--cache .cache/retail-data` to use another directory. The benchmark covers 240 SKUs over 16 test weeks. Its nominal 90% intervals contained 89.6% of 3,840 held-out weekly observations.
 
 Each Monday label denotes a complete sales week. The purchase plan is for the Monday after the last sales week. Find its date and settings under `replenishment` in `build/run_audit.json`. Try the [interactive dashboard](https://htmlpreview.github.io/?https://github.com/ByronLi0207/retail-forecast/blob/main/docs/index.html) and see the [benchmark tables and caveats](details.md).
 
@@ -152,10 +152,10 @@ Compare PANTRY-LG in the [one-week lead example](../README.md#build-a-sample-pur
 
 | Supplier lead time | Protection window | Target stock | Open receipts counted | Suggested order |
 | --- | --- | ---: | ---: | ---: |
-| 1 week | 2 weeks | 202 | 5 | 185 |
-| 2 weeks | 3 weeks | 300 | 95 | 193 |
+| 1 week | 2 weeks | 199 | 5 | 182 |
+| 2 weeks | 3 weeks | 289 | 95 | 182 |
 
-Both runs start with 12 units on hand. The longer lead adds 98 units to the target and brings 90 more units of open receipts into the plan, so the order rises by 8 units. If the extra receipts exceed the rise in target stock, a longer lead can reduce the suggested order.
+Both runs start with 12 units on hand. The longer lead adds 90 units to the target and brings 90 more units of open receipts into the plan, so both runs suggest 182 units. If the extra receipts exceed the rise in target stock, a longer lead can reduce the suggested order.
 
 Use `--holding-cost` for the cost in GBP to carry one unit of leftover stock for a week. Use `--shortage-cost` for the cost in GBP per unit of unmet sales.
 
@@ -191,8 +191,8 @@ Two historical orders from the review CSV. Lead times are in weeks and quantitie
 
 | Store | Item number | Lead time | First shortage | Shortage before new order arrives | Suggested order |
 | --- | --- | ---: | ---: | ---: | ---: |
-| DEMO01 | 001200 | 2 | 79 | 164 | 193 |
-| DEMO01 | 001201 | 1 | 15 | 15 | 60 |
+| DEMO01 | 001200 | 2 | 79 | 164 | 182 |
+| DEMO01 | 001201 | 1 | 15 | 15 | 57 |
 
 Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own cutoff. In the CSV, `Short in first shortage week (units)` is the first weekly gap in the full protection period. With actual receipt dates, it stops at the next receipt if it arrives during that week and `First shortage date` shows the first affected day. `Cumulative shortage before new order arrives (units)` adds the projected gaps up to the day before the new order is due. Both use the weekly point forecast and saved receipts.
 
@@ -221,7 +221,9 @@ Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishme
 
 In `policy_frontier.csv`, compare lost-unit rate and holding cost across the tested settings. Lost-unit rate is the number of units the replay could not supply divided by the number of units sold in the original sales records. Stockout rate is the share of weeks with a shortage in the replay, counting each item separately. The 90% range in `forecasts.csv` covers one week of sales. The ordering target covers total sales over the supplier lead time plus one week between reviews.
 
-The weekly range and the stock buffer use past forecast errors. When a group has too few past errors, the tool uses errors from items with similar sales frequency. Regularly selling items and items with frequent zero-sales weeks use separate pools. With very little comparable history, the weekly range can be blank.
+The weekly range and stock buffer use past forecast errors. The tool compares each miss with how much that item's sales varied in the previous 13 weeks, then converts the result back to units for the item being planned. It starts with the item's demand segment and looks for at least 20 past errors. With the default 16-week window, this means a one-item segment needs a wider group for the weekly range. A shorter window or fewer completed protection windows can also affect larger groups.
+
+The tool next tries items with similar sales frequency, combining the two regular-selling segments and keeping intermittent sellers together. If there are still fewer than 20 errors, it uses the entire catalog. With fewer than nine errors across the catalog, the weekly range uses the largest available scaled miss. Check the number of errors and the group used in `calibration_n` and `calibration_pool` in `forecasts.csv`. Ranges based on so few errors can cover weekly sales more or less often than the 90% target.
 
 ### Show diagnostics or make a PDF
 
@@ -261,7 +263,7 @@ The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside
 
 Run the [sample purchase plan](../README.md#build-a-sample-purchase-plan) to try dated stock and receipts. The review is December 30, 2024. With the default one-week lead, the January 6 receipt counts. January 13 is the first day after the protection window. The suggested quantity is target stock minus on-hand stock and eligible inbound, with a minimum of zero. The review flag appears after eight consecutive weeks without recorded sales and includes the last week with a sale.
 
-The historical example writes a 185-unit suggestion for PANTRY-LG to `scenario_queue.csv`. To enter that queue, an item needs a dated stock count and confirmed receipts. Resolve any sales activity hold first. The tool needs at least four past review dates with sales recorded for the full protection window. A higher ordering target can require more sales history. If a check fails, the order goes on hold and the suggestion stays visible. An eligible item with a zero quantity shows **No order needed** and stays out of both queues. See the [approval rules](../METHODOLOGY.md#weekly-buying-replay).
+The historical example writes a 182-unit suggestion for PANTRY-LG to `scenario_queue.csv`. To enter that queue, an item needs a dated stock count and confirmed receipts. Resolve any sales activity hold first. The tool needs at least four past review dates with sales recorded for the full protection window. A higher ordering target can require more sales history. If a check fails, the order goes on hold and the suggestion stays visible. An eligible item with a zero quantity shows **No order needed** and stays out of both queues. See the [approval rules](../METHODOLOGY.md#weekly-buying-replay).
 
 ### Confirm there are no open receipts
 
@@ -332,10 +334,10 @@ The `cut` command prints these columns.
 
 ```text
 sku,raw_order_quantity,pack_size,minimum_order_quantity,order_quantity
-PANTRY-LG,185,24,150,192
-PANTRY-SM,45,12,53,60
-STORAGE-A,15,1,0,15
-STORAGE-B,11,1,0,11
+PANTRY-LG,182,24,150,192
+PANTRY-SM,42,12,53,60
+STORAGE-A,16,1,0,16
+STORAGE-B,12,1,0,12
 ```
 
 ## See shortage risk in the approval queue
@@ -361,8 +363,8 @@ The gap is rounded up to whole units. The receipt is the first one due after the
 
 ```csv
 sku,review_week,scenario_quantity,first_shortage_week,next_receipt_week,shortage_units,receipt_risk
-PANTRY-LG,2024-12-30,185,2024-12-30,2025-01-06,79,shortage_before_receipt
-PANTRY-SM,2024-12-30,60,2024-12-30,,15,shortage_no_receipt
+PANTRY-LG,2024-12-30,182,2024-12-30,2025-01-06,79,shortage_before_receipt
+PANTRY-SM,2024-12-30,57,2024-12-30,,15,shortage_no_receipt
 ```
 
 ## Run the current week's approval queue

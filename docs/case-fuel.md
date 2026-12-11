@@ -37,11 +37,11 @@ Historical run for the week of 2026-12-07.
 6 SKUs are on hold because no stock counts were supplied. See build-fuel/forecasts.csv for unit forecasts.
 Open build-fuel/index.html for the dashboard.
 Modeled 6 SKUs. Rolling test from 2026-08-17 to 2026-11-30.
-Observed coverage of the nominal 90% weekly interval for gradient_boosting was 89.6%.
+Observed coverage of the nominal 90% weekly interval for gradient_boosting was 86.5%.
 The purchase plan uses gradient_boosting at the 85% ordering quantile.
 See build-fuel/run_audit.json for input checks and run settings.
 sku,week,model,point,lower,upper
-GASOLINE,2026-12-07,gradient_boosting,8673.39344,7392.472989,9954.313891
+GASOLINE,2026-12-07,gradient_boosting,8673.39344,8308.937802,9037.849079
 model,segment,n,observed_units,wape
 seasonal_naive,all,96,332504,0.07855845343
 exponential_smoothing,all,96,332504,0.06259871153
@@ -51,7 +51,7 @@ trailing_mean,all,96,332504,0.06051806896
 
 ## How to read it
 
-Read `point` as thousand barrels per day. For gasoline the forecast is about 8,670, with a 90% interval of roughly 7,390 to 9,950.
+Read `point` as thousand barrels per day. For gasoline the forecast is about 8,670, with a 90% interval of roughly 8,310 to 9,040.
 Coverage pools all six fuels over 16 test weeks, 96 forecasts in all. The tool picked gradient boosting on earlier weeks. On the test weeks, the plain four-week average had the lowest WAPE, 6.1% against 6.4%. We recomputed the four-week average WAPE in R from the CSV alone and got the same 0.06051807 over 332,504 units.
 
 ## What it cannot answer
