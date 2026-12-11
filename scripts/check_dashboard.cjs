@@ -150,6 +150,17 @@ async function checkSavedOrderPlan(page, snapshot) {
   }
 }
 
+async function checkEmbeddedFavicon(page) {
+  const icon = page.locator('head link[rel~="icon"]');
+  assert.equal(await icon.count(), 1, "Dashboard declares one favicon");
+  assert.match(await icon.getAttribute("href"), /^data:image\//, "Favicon is embedded in the dashboard");
+  await icon.evaluate(async link => {
+    const image = new Image();
+    image.src = link.href;
+    await image.decode();
+  });
+}
+
 async function checkDashboard(browser, file, width) {
   const page = await browser.newPage({ locale: "en-GB", viewport: { width, height: 900 } });
   try {
@@ -161,6 +172,7 @@ async function checkDashboard(browser, file, width) {
       return route.abort();
     });
     await page.goto(pathToFileURL(path.resolve(file)).href);
+    await checkEmbeddedFavicon(page);
     const snapshot = JSON.parse(await page.locator("#run-data").evaluate(element => element.content.textContent));
     const notice = await page.locator("#planning-notice").textContent();
     const { review_skus: reviews, review_zero_weeks: weeks, held_skus: holds } = snapshot.summary;
@@ -299,12 +311,39 @@ async function checkDashboard(browser, file, width) {
     await segment.selectOption("high_volume");
     assert.equal(await metrics.count(), snapshot.metrics.filter(item => item.segment === "high_volume").length);
     assert.notDeepEqual(await metrics.allTextContents(), defaultRows);
+    await checkForecastAccuracyPrecision(segment, metrics, snapshot.metrics);
     assert.equal(await page.locator("#policy-table tr").count(), snapshot.policies.length);
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
     console.log(`${file} at ${width}px: verified ${initialCount} SKUs, order states, saved plan download and forecast views.`);
   } finally {
     await page.close();
+  }
+}
+
+async function checkForecastAccuracyPrecision(segment, metrics, snapshotMetrics) {
+  const columns = [
+    [2, "wape", /^[\d,]+\.\d%$/],
+    [3, "mase", /^[\d,]+\.\d{2}$/],
+    [4, "coverage", /^[\d,]+\.\d%$/],
+    [5, "above_upper", /^[\d,]+\.\d%$/],
+    [7, "mean_width", /^[\d,]+\.\d$/],
+  ];
+  for (const value of new Set(snapshotMetrics.map(item => item.segment))) {
+    await segment.selectOption(value);
+    const expected = snapshotMetrics.filter(item => item.segment === value);
+    const rows = await metrics.evaluateAll(elements =>
+      elements.map(row => Array.from(row.cells, cell => cell.textContent)));
+    assert.equal(rows.length, expected.length);
+    for (const [index, cells] of rows.entries()) {
+      for (const [column, field, pattern] of columns) {
+        if (Number.isFinite(expected[index][field])) {
+          assert.match(cells[column], pattern, `Forecast accuracy ${value} ${field} uses fixed precision`);
+        } else {
+          assert.equal(cells[column], "\u2014");
+        }
+      }
+    }
   }
 }
 

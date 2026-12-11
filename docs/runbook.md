@@ -458,16 +458,16 @@ Wrote order-draft.csv.
 ```
 
 ```csv
-Batch ID,Supplier,Store,Item number,Actual cases,Actual (EA),Amount (CAD),Minimum (CAD),Below minimum (CAD)
-DEMO-2026-12-07,00018,001,002410,4,48,98.40,,
-DEMO-2026-12-07,00018,001,002411,2,12,152.10,,
-DEMO-2026-12-07,00018,001,,,,250.50,250.00,0.00
-DEMO-2026-12-07,00018,004,002412,3,72,107.70,,
-DEMO-2026-12-07,00018,004,002413,0,0,0.00,,
-DEMO-2026-12-07,00018,004,,,,107.70,250.00,142.30
+Batch ID,Supplier,Store,Item number,Actual cases,Actual (EA),Amount (CAD),Minimum (CAD),Below minimum (CAD),Subtotal (CAD)
+DEMO-2026-12-07,00018,001,002410,4,48,98.40,,,
+DEMO-2026-12-07,00018,001,002411,2,12,152.10,,,
+DEMO-2026-12-07,00018,001,,,,,250.00,0.00,250.50
+DEMO-2026-12-07,00018,004,002412,3,72,107.70,,,
+DEMO-2026-12-07,00018,004,002413,0,0,0.00,,,
+DEMO-2026-12-07,00018,004,,,,,250.00,142.30,107.70
 ```
 
-A blank item number marks the total for that supplier and store. Use only the item rows to sum the full order. Choose a `.md` output for a meeting table with the batch note details above it. Use the draft for budget review and follow the live approval steps before placing orders.
+Sum **Amount (CAD)** to get the full order value. **Subtotal (CAD)** shows the total for that supplier and store on the row with a blank item number. Choose a `.md` output for a meeting table with the batch note details above it. Use the draft for budget review and follow the live approval steps before placing orders.
 
 ### Find open POs to chase
 

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Review weekly SKU forecasts, replenishment recommendations, and policy backtests.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAJElEQVR42mOQj19BEmIYHBr+g8EQ04CsYqA04FExZDTQMPEBANzcdwQ89o/GAAAAAElFTkSuQmCC">
   <title>Retail replenishment | Buying dashboard</title>
   <style>:root {
   color-scheme: light;
@@ -564,8 +565,12 @@ const write = (id, value) => { $(id).textContent = value; };
 const dash = "\u2014";
 const number = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 1});
 const integer = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 0});
-const decimal = new Intl.NumberFormat("en-GB", {maximumFractionDigits: 2});
 const percent = new Intl.NumberFormat("en-GB", {style: "percent", maximumFractionDigits: 1});
+const oneDecimal = new Intl.NumberFormat("en-GB", {minimumFractionDigits: 1, maximumFractionDigits: 1});
+const twoDecimals = new Intl.NumberFormat("en-GB", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const oneDecimalPercent = new Intl.NumberFormat("en-GB", {
+  style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1
+});
 const list = new Intl.ListFormat("en-GB");
 const monthDay = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", timeZone: "UTC"});
 const fullDate = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", year: "numeric", timeZone: "UTC"});
@@ -1084,9 +1089,9 @@ function renderMetrics() {
   const segment = $("evaluation-segment").value;
   for (const item of metrics.filter(item => item.segment === segment)) {
     row(table, [
-      name(item.model, modelNames), format(item.n, integer), format(item.wape, percent),
-      format(item.mase, decimal), format(item.coverage, percent),
-      format(item.above_upper, percent), format(item.n_intervals, integer), format(item.mean_width)
+      name(item.model, modelNames), format(item.n, integer), format(item.wape, oneDecimalPercent),
+      format(item.mase, twoDecimals), format(item.coverage, oneDecimalPercent),
+      format(item.above_upper, oneDecimalPercent), format(item.n_intervals, integer), format(item.mean_width, oneDecimal)
     ], item.model === (summary.planning_model || summary.model));
   }
 }

@@ -137,8 +137,12 @@ def write_order_draft(
 
     headers = COLUMNS
     if format_name == "csv":
-        headers = ("Batch ID", *headers)
-        rows = [(batch["Batch ID"], *row) for row in rows]
+        headers = ("Batch ID", *headers, "Subtotal (CAD)")
+        rows = [
+            (batch["Batch ID"], supplier, store, item, cases, ea, amount if item else "",
+             minimum, shortfall, "" if item else amount)
+            for supplier, store, item, cases, ea, amount, minimum, shortfall in rows
+        ]
     metadata = [
         *batch.items(),
         ("Units", "EA = eaches. Amounts are in CAD before tax and freight."),

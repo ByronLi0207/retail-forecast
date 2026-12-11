@@ -25,6 +25,15 @@ def read_draft(path):
         return reader.fieldnames, list(reader)
 
 
+def test_order_draft_csv_amount_column_sums_only_item_amounts(tmp_path):
+    output = tmp_path / "draft.csv"
+    main(draft_arguments(output))
+
+    _, rows = read_draft(output)
+    amount = sum(Decimal(row["Amount (CAD)"] or "0") for row in rows)
+    assert amount == Decimal("358.20")
+
+
 def test_order_draft_keeps_batch_keys_and_prices_confirmed_cases(tmp_path, capsys):
     output = tmp_path / "draft.csv"
     main(draft_arguments(output))
@@ -40,18 +49,18 @@ def test_order_draft_keeps_batch_keys_and_prices_confirmed_cases(tmp_path, capsy
     assert output.read_bytes().startswith(b"\xef\xbb\xbf")
     headers, rows = read_draft(output)
     assert headers == ["Batch ID", "Supplier", "Store", "Item number", "Actual cases", "Actual (EA)",
-                       "Amount (CAD)", "Minimum (CAD)", "Below minimum (CAD)"]
+                       "Amount (CAD)", "Minimum (CAD)", "Below minimum (CAD)", "Subtotal (CAD)"]
     assert {row["Batch ID"] for row in rows} == {"DEMO-2026-12-07"}
     assert {row["Supplier"] for row in rows} == {"00018"}
     items = {row["Item number"]: row for row in rows if row["Item number"]}
     assert items["002410"] == dict(zip(headers, ("DEMO-2026-12-07", "00018", "001", "002410", "4", "48",
-                                                     "98.40", "", "")))
+                                                     "98.40", "", "", "")))
     assert items["002413"]["Actual cases"] == items["002413"]["Actual (EA)"] == "0"
     assert items["002413"]["Amount (CAD)"] == "0.00"
     totals = {row["Store"]: row for row in rows if not row["Item number"]}
-    assert Decimal(totals["001"]["Amount (CAD)"]) == store_001
+    assert Decimal(totals["001"]["Subtotal (CAD)"]) == store_001
     assert totals["001"]["Below minimum (CAD)"] == "0.00"
-    assert Decimal(totals["004"]["Amount (CAD)"]) == store_004
+    assert Decimal(totals["004"]["Subtotal (CAD)"]) == store_004
     assert Decimal(totals["004"]["Below minimum (CAD)"]) == Decimal(250) - store_004
 
 
