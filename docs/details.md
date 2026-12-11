@@ -1,10 +1,6 @@
 # Retail Forecast: details
 
-The dated example, the public-data results, the local API and Docker use, data sources and limitations.
-
 ## Dashboard demo
-
-Weekly SKU forecasts with measured uncertainty, purchase-order suggestions, and a replay of the cost and availability trade-off.
 
 [Open the interactive dashboard](https://htmlpreview.github.io/?https://github.com/ByronLi0207/retail-forecast/blob/main/docs/index.html) · [Analyst runbook](runbook.md)
 
@@ -16,21 +12,7 @@ In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inboun
 
 ### Reproduce the dated pilot
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python 3.11 or 3.12, run this example from the repository root. It uses the included synthetic CSVs and runs offline once dependencies are installed. The historical scenario queue contains a 361-unit suggestion for PANTRY-LG on 2024-12-30. The live approval queue is empty.
-
-```sh
-uv run --locked retail-forecast run \
-  --weekly-sales examples/weekly_sales.csv --output build-pilot \
-  --inventory examples/inventory.csv --inbound examples/inbound.csv \
-  --receipts-complete-as-of 2024-12-30 \
-  --planning-method buffered-mean --service-quantile 0.90
-cat build-pilot/scenario_queue.csv
-uv run --locked pytest -q
-```
-
-See the [sample API commands](runbook.md#serve-the-buying-snapshot).
-
-The receipt date is the operator's attestation that the ledger includes all open receipts at that review. For zero open receipts, replace `--inbound examples/inbound.csv` with `--no-open-receipts` and keep `--receipts-complete-as-of 2024-12-30`. In a live run, any positive receipt for a SKU missing from the sales ledger holds the whole approval queue until reconciled. The [runbook](runbook.md) covers the checked export and how to reconcile the input files.
+Build the [sample purchase plan](../README.md#build-a-sample-purchase-plan) and check `build-pilot/scenario_queue.csv`. The synthetic inputs produce a 361-unit suggestion for PANTRY-LG on 2024-12-30 and an empty live approval queue. The runbook covers [receipt attestation](runbook.md#supply-inventory-and-availability-inputs) and [serving the same snapshot](runbook.md#serve-the-buying-snapshot).
 
 ## Results from the public data run
 
@@ -64,13 +46,7 @@ Both policies update from the same recorded weekly sales even after a simulated 
 
 ## Run it
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.11 or 3.12 on macOS or Linux. The project defaults to 3.12 and uses its own environment. Run from the repository root.
-
-```sh
-uv run --locked retail-forecast run
-```
-
-This command installs the locked environment if needed, fetches the 43.5 MiB public archive, and creates `build/index.html`, the Parquet audit tables, and the forecast and order CSVs. Pass `--pdf` for a two-page summary. Subsequent runs reuse the verified `.cache/data/` archive. The [analyst runbook](runbook.md) documents the output files, input CSVs, cost settings, Docker commands, and scenario checks.
+Follow the runbook to [build the public benchmark](runbook.md#build-a-snapshot) and [read the output files](runbook.md#read-the-output-files). Pass `--pdf` for a two-page summary.
 
 ### Serve the public benchmark
 

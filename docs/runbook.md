@@ -133,8 +133,6 @@ Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishme
 
 Compare both lost-unit rate and holding cost in the frontier. Lost-unit rate divides unmet units by observed sales units. Stockout rate counts the fraction of SKU-weeks with unmet units. The 90% forecast interval is for weekly sales. The buying quantile applies to cumulative protection demand. Use the replay results to assess service under each setting.
 
-![The dashboard for one SKU: weekly sales with next week's forecast and interval, the suggested order quantity, and a table comparing ordering policies.](dashboard.png)
-
 ### Show diagnostics or make a PDF
 
 Add `--details` for model and coverage diagnostics and `--pdf` for a two-page summary. The example uses a separate directory to keep the pilot results available.
@@ -446,7 +444,7 @@ The batch uses the host UID and GID so it can write to host-owned Linux mounts. 
 
 ## Compare forecasts and buying policies
 
-Four forecasting models (seasonal naive, a trailing four-week mean, exponential smoothing and gradient boosting) are scored on a rolling test over the most recent weeks. At each forecast origin, a rolling calibration window uses errors from weeks with sales already observed. The first test week uses only pre-test errors. Later origins can include errors from earlier test weeks. The errors are pooled by demand segment, or across all SKUs when a segment has too few. The order quantity covers the lead time and review period at the chosen service quantile, less stock on hand and receipts that arrive in time. The replay then runs each policy over the test weeks and counts holding cost and unmet sales. The exact rules are in [METHODOLOGY.md](../METHODOLOGY.md).
+See how the [rolling test and calibration](../METHODOLOGY.md#forecast-and-uncertainty) score each model and how the [buying replay](../METHODOLOGY.md#weekly-buying-replay) measures holding cost and unmet sales. The [public benchmark tables](details.md#results-from-the-public-data-run) show how the models and policies compare on the same data.
 
 ## Planning limits
 
