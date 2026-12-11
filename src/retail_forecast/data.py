@@ -230,33 +230,37 @@ def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
 COMMON_DATE_HINT = (
     "Use YYYY-MM-DD, YYYY/MM/DD or US MM/DD/YYYY (month/day/year). Convert day-first dates to YYYY-MM-DD."
 )
+DAY_FIRST_DATE_HINT = "Use YYYY-MM-DD, YYYY/MM/DD or DD/MM/YYYY (day/month/year)."
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 WEEK_ANCHORS = tuple(day[:3].lower() for day in WEEKDAYS)
 
 
-def _calendar_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
+def _calendar_dates(values: pd.Series, *, common_dates: bool = False, day_first: bool = False) -> pd.Series:
     text = values.str.strip()
     dates = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
     if common_dates:
         dates = dates.where(text.str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"))
         for pattern, date_format in (
             (r"[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}", "%Y/%m/%d"),
-            (r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}", "%m/%d/%Y"),
+            (r"[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}", "%d/%m/%Y" if day_first else "%m/%d/%Y"),
         ):
             dates = dates.fillna(pd.to_datetime(text.where(text.str.fullmatch(pattern)), format=date_format, errors="coerce"))
     return dates
 
 
-def _monday_dates(values: pd.Series, *, common_dates: bool = False, week_anchor: str = "mon") -> pd.Series:
+def _monday_dates(
+    values: pd.Series, *, common_dates: bool = False, week_anchor: str = "mon", day_first: bool = False,
+) -> pd.Series:
     """Validate weekday labels and return Mondays in the same calendar weeks."""
     if week_anchor not in WEEK_ANCHORS:
         raise ValueError(f"Choose a sales week anchor from {', '.join(WEEK_ANCHORS)}.")
     weekday = WEEK_ANCHORS.index(week_anchor)
     day = WEEKDAYS[weekday]
-    dates = _calendar_dates(values, common_dates=common_dates)
+    dates = _calendar_dates(values, common_dates=common_dates, day_first=day_first)
     invalid = dates.dt.dayofweek.ne(weekday)
     if common_dates:
-        hint = f"Use a {day}. {COMMON_DATE_HINT}"
+        date_hint = DAY_FIRST_DATE_HINT if day_first else COMMON_DATE_HINT
+        hint = f"Use a {day}. {date_hint}"
         if invalid.any() and pd.isna(dates.at[invalid.idxmax()]):
             earliest = pd.Timestamp.min.ceil("D").date()
             latest = pd.Timestamp.max.floor("D").date()

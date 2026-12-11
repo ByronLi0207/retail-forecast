@@ -108,7 +108,7 @@ The [weekly buying example](../examples/weekly-buy/) is synthetic. It covers 64 
 
 Use the original store and item codes, including leading zeros. An optional `SKU` in the master supplies an existing unique code for each store-item pair. Otherwise the preparer joins the codes with a hyphen. Give each pair one POS row per complete Monday-starting week. Verify blank sales counts against the source and enter `0` for confirmed zero sales. Use `available` or `unavailable` for confirmed on-shelf status. Leave out rows with unknown status.
 
-Use the headers above when renaming columns. CSVs accept UTF-8 with or without BOM, mixed header case and spaces, blank rows and empty trailing columns. Quote correctly grouped numbers such as `"1,250"`. The accepted date formats are `YYYY-MM-DD`, `YYYY/MM/DD` and US `MM/DD/YYYY`. In Excel, format day-first date columns as `yyyy-mm-dd` before saving as CSV UTF-8 and check that December 9, 2026 appears as `2026-12-09`.
+Use the headers above when renaming columns. CSVs accept UTF-8 with or without BOM, mixed header case and spaces, blank rows and empty trailing columns. Quote correctly grouped numbers such as `"1,250"`. Dates accept `YYYY-MM-DD`, `YYYY/MM/DD` and, by default, `MM/DD/YYYY`.
 
 Both PO commands accept the headers in the [Business Central purchase-line example](../examples/weekly-buy/business-central-open-pos.csv) when the corresponding columns above are absent. Export open item lines with actual expected receipt dates and use `Outstanding Qty. (Base)` with eaches as the base unit.
 
@@ -127,6 +127,41 @@ Wrote 7 planning CSVs to build-weekly-inputs.
 ```
 
 The seven files are `sales.csv`, `stock.csv`, `receipts.csv`, `availability.csv`, `lead-times.csv`, `packs.csv` and `items.csv`. Receipts are summed only for the same item, store and actual ETA. Keep the original PO ledger for [follow-up](#find-open-pos-to-chase). For a review with no open POs, supply a header-only PO ledger to the preparer. Use `--no-open-receipts` in the plan in place of `--inbound`.
+
+Use `--date-order dmy` to read `DD/MM/YYYY` in POS, stock, availability and PO files. Use year-first dates for any sources that use a different date order in the same batch.
+
+```sh
+day_first="$(mktemp -d)"
+printf 'StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\nW02,000577,001799,V-BEV,09/12/2026,48\n' > "$day_first/open-pos.csv"
+sed 's|,12/7/2026,|,2026-12-07,|' examples/weekly-buy/stock.csv > "$day_first/stock.csv"
+uv run --locked retail-forecast prepare-weekly-inputs --date-order dmy \
+  --pos examples/weekly-buy/pos-weekly.csv --stock "$day_first/stock.csv" \
+  --open-pos "$day_first/open-pos.csv" --item-master examples/weekly-buy/items.csv \
+  --availability examples/weekly-buy/availability.csv --output "$day_first/prepared"
+tail -n 1 "$day_first/prepared/receipts.csv"
+```
+
+```text
+W02-000577,2026-12-09,48
+```
+
+Pass `--stock-by-bin` with a `BinCode` column and one opening count per store, item and saleable bin. Bin codes are compared without regard to case, and each store-item total is written to `stock.csv`.
+
+```sh
+bin_stock="$(mktemp -d)"
+awk -F, 'NR == 1 { print $0 ",BinCode"; next }
+  $1 == "W02" && $2 == "000577" { print "W02,000577,2026-12-07,3,001\nW02,000577,2026-12-07,8,1"; next }
+  { print $0 ",PICK-01" }' examples/weekly-buy/stock.csv > "$bin_stock/stock.csv"
+uv run --locked retail-forecast prepare-weekly-inputs --stock-by-bin \
+  --pos examples/weekly-buy/pos-weekly.csv --stock "$bin_stock/stock.csv" \
+  --open-pos examples/weekly-buy/open-pos.csv --item-master examples/weekly-buy/items.csv \
+  --availability examples/weekly-buy/availability.csv --output "$bin_stock/prepared"
+grep '^W02-000577,' "$bin_stock/prepared/stock.csv"
+```
+
+```text
+W02-000577,2026-12-07,11,W02,000577
+```
 
 When POS and on-shelf exports both label Monday-to-Sunday totals by Sunday, pass `--week-anchor sun` to the preparer. It reads `Week Ending` when `WeekStart` is absent, saves both weekly inputs with Monday labels, and keeps stock and receipt dates as supplied.
 
@@ -544,6 +579,21 @@ DEMO-2026-12-07,00018,004,,,,,250.00,142.30,107.70
 ```
 
 Sum **Amount (CAD)** to get the full order value. **Subtotal (CAD)** shows the total for that supplier and store on the row with a blank item number. Choose a `.md` output for a meeting table with the batch note details above it. Use the draft for budget review and follow the live approval steps before placing orders.
+
+Use `--include-notes` to include the worksheet's notes on ordered and cancelled items, with blank notes on subtotals. Quote input notes with intentional leading spaces, and expect a leading apostrophe in the CSV for notes that could be read as spreadsheet formulas.
+
+```sh
+uv run --locked retail-forecast export-order-draft --include-notes \
+  --worksheet examples/order-draft/buyer-edits.csv --item-master examples/order-draft/items.csv \
+  --supplier-minimums examples/order-draft/supplier-minimums.csv --output order-draft.csv
+grep ',002413,' order-draft.csv
+```
+
+```text
+3 lines to order for CAD 358.20. 1 total below its supplier minimum.
+Wrote order-draft.csv.
+DEMO-2026-12-07,00018,004,002413,0,0,0.00,,,,Cancelled
+```
 
 For French Canadian prices, use `--money-locale fr-CA` for both CAD input columns. Keep the CSV comma-delimited, quote values with a decimal comma, and use consistent three-digit space groups when grouping amounts. The draft still writes decimal points.
 

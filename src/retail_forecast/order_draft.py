@@ -50,9 +50,10 @@ def _batch_details(path):
     return details
 
 
-def _read_worksheet(path):
+def _read_worksheet(path, include_notes):
+    fields = (*WORKSHEET_KEYS, "unitspercase", "actualcases")
     worksheet = read_csv_fields(
-        path, (*WORKSHEET_KEYS, "unitspercase", "actualcases"), "Buyer worksheet",
+        path, (*fields, "Notes") if include_notes else fields, "Buyer worksheet",
         compact_headers=True, skip_empty_records=True,
     )
     for name in WORKSHEET_KEYS:
@@ -63,9 +64,12 @@ def _read_worksheet(path):
     _validate_csv_column(worksheet["itemnumber"], keys.duplicated(), "Keep one line per store and item.")
     _validate_csv_column(worksheet["actualcases"], worksheet["actualcases"].str.strip().eq(""),
                          "Enter the confirmed case count. Use 0 to cancel the line.")
-    columns = [*WORKSHEET_KEYS, "unitspercase", "actualcases"]
+    worksheet["notes"] = worksheet.get("notes", "")
+    if include_notes:
+        notes = worksheet["notes"]
+        _validate_csv_column(notes, notes.str.contains("\x00", regex=False), "Remove the NUL character from the note.")
     return worksheet.assign(unitspercase=_export_counts(worksheet["unitspercase"]),
-                            actualcases=_export_counts(worksheet["actualcases"]))[columns]
+                            actualcases=_export_counts(worksheet["actualcases"]))[[*fields, "notes"]]
 
 
 def _money_cents(values, french_cad):
@@ -90,14 +94,20 @@ def _format_cad(cents):
     return f"{dollars}.{cents:02d}"
 
 
+def _csv_note(note):
+    if note.startswith(("\t", "\r", "\n")) or re.match(r"[\s\ufeff]*[=+\-@\uff1d\uff0b\uff0d\uff20]", note):
+        return "'" + note
+    return note
+
+
 def write_order_draft(
     worksheet_path: Path, note_path: Path, master_path: Path, minimums_path: Path, output: Path,
-    *, french_cad: bool = False,
+    *, french_cad: bool = False, include_notes: bool = False,
 ) -> tuple[int, str, int]:
     """Write a single draft and return the order count, spend and number of totals below minimum."""
     format_name = handoff_format(output)
     batch = _batch_details(note_path)
-    worksheet = _read_worksheet(worksheet_path)
+    worksheet = _read_worksheet(worksheet_path, include_notes)
     master = _read_export(master_path, ("UnitsPerCase", "CaseCostCAD"), "Item master", extra_keys=("VendorCode",))
     keys = master[["storecode", "itemno"]].apply(lambda column: column.str.upper())
     _validate_csv_column(master["itemno"], keys.duplicated(), "Use one item master row per store and item.")
@@ -117,7 +127,7 @@ def write_order_draft(
     groups = defaultdict(list)
     location, lines = worksheet.attrs["_csv_context"]
     for position, row in enumerate(worksheet.itertuples(index=False, name=None)):
-        supplier, store, item, units_per_case, cases = row
+        supplier, store, item, units_per_case, cases, notes = row
         source = f"{location}, line {lines[position]}"
         if (store, item) not in items:
             raise ValueError(f"{source}, column 'Item number': Restore the original store and item "
@@ -131,32 +141,36 @@ def write_order_draft(
                              "Check the case size against the batch.")
         if supplier not in minimums:
             raise ValueError(f"{source}, column 'Supplier': Add {supplier} to {minimums_path.name}. Enter 0 if it has no minimum.")
-        groups[supplier, store].append((item, cases, cases * pack, cases * cost))
+        groups[supplier, store].append((item, cases, cases * pack, cases * cost, notes))
 
     rows = []
     order_count = total = below_count = 0
     for (supplier, store), details in sorted(groups.items()):
-        subtotal = sum(amount for _, _, _, amount in details)
-        count = sum(cases > 0 for _, cases, _, _ in details)
+        subtotal = sum(amount for _, _, _, amount, _ in details)
+        count = sum(cases > 0 for _, cases, _, _, _ in details)
         minimum = minimums[supplier]
         shortfall = max(0, minimum - subtotal) if count else 0
         order_count += count
         total += subtotal
         below_count += shortfall > 0
-        rows.extend((supplier, store, item, cases, ea, _format_cad(amount), "", "")
-                    for item, cases, ea, amount in sorted(details))
+        rows.extend((supplier, store, item, cases, ea, _format_cad(amount), "", "", notes)
+                    for item, cases, ea, amount, notes in sorted(details))
         item_label = "Total" if format_name == "markdown" else ""
         rows.append((supplier, store, item_label, "", "",
-                     _format_cad(subtotal), _format_cad(minimum), _format_cad(shortfall)))
+                     _format_cad(subtotal), _format_cad(minimum), _format_cad(shortfall), ""))
 
     headers = COLUMNS
     if format_name == "csv":
         headers = ("Batch ID", *headers, "Subtotal (CAD)")
         rows = [
             (batch["Batch ID"], supplier, store, item, cases, ea, amount if item else "",
-             minimum, shortfall, "" if item else amount)
-            for supplier, store, item, cases, ea, amount, minimum, shortfall in rows
+             minimum, shortfall, "" if item else amount, _csv_note(notes))
+            for supplier, store, item, cases, ea, amount, minimum, shortfall, notes in rows
         ]
+    if include_notes:
+        headers = (*headers, "Notes")
+    else:
+        rows = [row[:-1] for row in rows]
     metadata = [
         *batch.items(),
         ("Units", "EA = eaches. Amounts are in CAD before tax and freight."),

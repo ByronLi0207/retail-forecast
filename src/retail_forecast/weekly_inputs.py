@@ -11,6 +11,7 @@ import pandas as pd
 
 from .data import (
     COMMON_DATE_HINT,
+    DAY_FIRST_DATE_HINT,
     MAX_ON_HAND_UNITS,
     WEEK_ANCHORS,
     WEEKDAYS,
@@ -110,12 +111,14 @@ def _read_master(path):
     return master.assign(unitspercase=pack, leadweeks=lead, minimumorderea=_export_counts(master["minimumorderea"]))
 
 
-def _read_pos(path, items, week_anchor):
+def _read_pos(path, items, week_anchor, day_first):
     sales = _read_export(path, ("WeekStart", "NetSalesEA"), "POS weekly sales", header_aliases=WEEK_LABEL_ALIASES)
     if sales.empty:
         _missing_rows(sales, "weekstart", "Add weekly POS records.")
     _attach_sku(sales, items, "Add this StoreCode and ItemNo to the item master or correct the POS keys.")
-    sales["weekstart"] = _monday_dates(sales["weekstart"], common_dates=True, week_anchor=week_anchor)
+    sales["weekstart"] = _monday_dates(
+        sales["weekstart"], common_dates=True, week_anchor=week_anchor, day_first=day_first,
+    )
     sales["netsalesea"] = _export_counts(sales["netsalesea"])
     weekday = WEEK_ANCHORS.index(week_anchor)
     label = f"{WEEKDAYS[weekday]} label" if weekday else "Monday"
@@ -134,21 +137,36 @@ def _read_pos(path, items, week_anchor):
     return sales, weeks[-1].date() + timedelta(weeks=1)
 
 
-def _read_stock(path, sold, review):
-    stock = _read_export(path, ("AsOf", "OnHandEA"), "Stock on hand")
+def _read_stock(path, sold, review, day_first, stock_by_bin):
+    fields = ("AsOf", "OnHandEA", "BinCode") if stock_by_bin else ("AsOf", "OnHandEA")
+    stock = _read_export(path, fields, "Stock on hand")
     _attach_sku(stock, sold, "Use a store and item present in the weekly POS export.")
-    dates = _monday_dates(stock["asof"], common_dates=True)
+    dates = _monday_dates(stock["asof"], common_dates=True, day_first=day_first)
     _validate_csv_column(stock["asof"], dates.ne(pd.Timestamp(review)), f"Supply opening stock for Monday {review}.")
-    _validate_csv_column(stock["itemno"], stock.duplicated(KEYS), "Use one stock count per store and item.")
-    return stock.assign(asof=dates, onhandea=_export_counts(stock["onhandea"]))
+    if not stock_by_bin:
+        _validate_csv_column(stock["itemno"], stock.duplicated(KEYS), "Use one stock count per store and item.")
+        return stock.assign(asof=dates, onhandea=_export_counts(stock["onhandea"]))
+
+    bin_codes = stock["bincode"].str.strip()
+    _validate_csv_column(stock["bincode"], ~bin_codes.str.fullmatch(r"[^\r\n\t]+"),
+                         "Use a nonblank bin code on one line.")
+    repeated = stock.assign(bincode=bin_codes.str.casefold()).duplicated([*KEYS, "bincode"])
+    _validate_csv_column(stock["bincode"], repeated, "Use one stock count per store, item and bin.")
+    counts = _export_counts(stock["onhandea"])
+    totals = stock.assign(onhandea=counts).groupby(KEYS, sort=False)["onhandea"].transform("sum")
+    _validate_csv_column(stock["onhandea"], totals.gt(MAX_ON_HAND_UNITS),
+                         "The total opening stock for one store and item must fit in nine digits.")
+    return stock.assign(asof=dates, onhandea=totals).drop_duplicates(KEYS)
 
 
-def _read_availability(path, sold, sales, week_anchor):
+def _read_availability(path, sold, sales, week_anchor, day_first):
     availability = _read_export(
         path, ("WeekStart", "Status"), "On-shelf availability", header_aliases=WEEK_LABEL_ALIASES,
     )
     _attach_sku(availability, sold, "Use a store and item present in the weekly POS export.")
-    dates = _monday_dates(availability["weekstart"], common_dates=True, week_anchor=week_anchor)
+    dates = _monday_dates(
+        availability["weekstart"], common_dates=True, week_anchor=week_anchor, day_first=day_first,
+    )
     _validate_csv_column(availability["weekstart"], ~dates.between(sales["weekstart"].min(), sales["weekstart"].max()),
                          "Use a Monday covered by the weekly POS export.")
     statuses = availability["status"].str.strip().str.lower()
@@ -160,15 +178,16 @@ def _read_availability(path, sold, sales, week_anchor):
     return availability.assign(status=statuses)
 
 
-def _read_receipts(path, sold, stock, review):
+def _read_receipts(path, sold, stock, review, day_first):
     source = _read_export(
         path, ("ExpectedDate", "OpenEA"), "Open PO ledger", extra_keys=("PONumber", "VendorCode"),
         header_aliases={**BUSINESS_CENTRAL_PO_ALIASES, BUSINESS_CENTRAL_RECEIPT_DATE: "expecteddate"},
     )
     counts = _export_counts(source["openea"])
     eta = source["expecteddate"]
-    dates = _calendar_dates(eta, common_dates=True)
-    _validate_csv_column(eta, dates.isna(), COMMON_DATE_HINT)
+    dates = _calendar_dates(eta, common_dates=True, day_first=day_first)
+    date_hint = DAY_FIRST_DATE_HINT if day_first else COMMON_DATE_HINT
+    _validate_csv_column(eta, dates.isna(), date_hint)
     open_lines = counts.gt(0)
     overdue = open_lines & dates.lt(pd.Timestamp(review))
     if overdue.any():
@@ -178,7 +197,7 @@ def _read_receipts(path, sold, stock, review):
             f"The ETA was read as {dates.loc[first_overdue].date()}."
         )
         if "/" in eta.loc[first_overdue]:
-            hint = f"{hint} {COMMON_DATE_HINT}"
+            hint = f"{hint} {date_hint}"
         _validate_csv_column(eta, overdue, hint)
     keys = pd.MultiIndex.from_frame(source[KEYS])
     skus = sold.reindex(keys)
@@ -236,16 +255,16 @@ def _publish_inputs(output, files, source_paths):
 
 def prepare_weekly_inputs(
     pos_path: Path, stock_path: Path, po_path: Path, item_path: Path, availability_path: Path, output: Path,
-    *, week_anchor: str = "mon",
+    *, week_anchor: str = "mon", day_first: bool = False, stock_by_bin: bool = False,
 ) -> WeeklyInputs:
     """Prepare the planning batch and reconcile positive open purchase order lines."""
     master = _read_master(item_path)
-    sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"], week_anchor)
+    sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"], week_anchor, day_first)
     master = master.loc[master["sku"].isin(sales["sku"])]
     sold = master.set_index(KEYS)["sku"]
-    stock = _read_stock(stock_path, sold, review)
-    availability = _read_availability(availability_path, sold, sales, week_anchor)
-    lines, receipts = _read_receipts(po_path, sold, stock, review)
+    stock = _read_stock(stock_path, sold, review, day_first, stock_by_bin)
+    availability = _read_availability(availability_path, sold, sales, week_anchor, day_first)
+    lines, receipts = _read_receipts(po_path, sold, stock, review, day_first)
     identifiers = {"storecode": "StoreCode", "itemno": "ItemNo", "vendorcode": "VendorCode"}
     files = {
         "sales.csv": sales[["sku", "weekstart", "netsalesea"]].rename(columns={"weekstart": "week", "netsalesea": "units"}),

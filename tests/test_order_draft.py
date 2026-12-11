@@ -1,6 +1,7 @@
 import csv
 from decimal import Decimal
 from pathlib import Path
+import re
 
 import pytest
 
@@ -98,6 +99,22 @@ def test_order_draft_csv_amount_column_sums_only_item_amounts(tmp_path):
     _, rows = read_draft(output)
     amount = sum(Decimal(row["Amount (CAD)"] or "0") for row in rows)
     assert amount == Decimal("358.20")
+
+
+def test_order_draft_keeps_buyer_notes_on_order_and_cancelled_lines(tmp_path):
+    output = tmp_path / "draft.csv"
+    main([*draft_arguments(output), "--include-notes"])
+
+    headers, rows = read_draft(output)
+    assert headers[-1] == "Notes"
+    assert [(row["Store"], row["Item number"], row["Amount (CAD)"], row["Notes"]) for row in rows] == [
+        ("001", "002410", "98.40", "Reduced by one case"),
+        ("001", "002411", "152.10", ""),
+        ("001", "", "", ""),
+        ("004", "002412", "107.70", ""),
+        ("004", "002413", "0.00", "Cancelled"),
+        ("004", "", "", ""),
+    ]
 
 
 def test_order_draft_keeps_batch_keys_and_prices_confirmed_cases(tmp_path, capsys):
@@ -208,3 +225,69 @@ def test_missing_batch_note_guides_renamed_worksheet(tmp_path, capsys):
     assert error.value.code == 1
     assert "edited.batch.txt: Batch note missing. Pass the original .batch.txt with --batch-note." in capsys.readouterr().err
     assert not output.exists()
+
+
+def test_draft_notes_round_trip_quoted_unicode_from_one_crlf_record(tmp_path):
+    worksheet = tmp_path / "edited.csv"
+    note = 'Caf\u00e9, "lemon" | <check>\r\nSecond line'
+    with worksheet.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["Supplier", "Store", "Item number", "Units per case", "Actual cases", "Notes", "Buyer Notes"])
+        writer.writerow(["00018", "001", "002410", 12, 0, note, "Ignore this column"])
+    input_paths = dict(worksheet=worksheet, note=EXAMPLE / "buyer-edits.batch.txt")
+
+    output = tmp_path / "draft.csv"
+    main([*draft_arguments(output, **input_paths), "--include-notes"])
+    _, rows = read_draft(output)
+    assert [row["Notes"] for row in rows] == [note, ""]
+    assert rows[0]["Actual cases"] == "0"
+
+    markdown = tmp_path / "draft.md"
+    main([*draft_arguments(markdown, **input_paths), "--include-notes"])
+    text = markdown.read_text(encoding="utf-8")
+    assert 'Caf\u00e9, &quot;lemon&quot; &#124; &lt;check&gt; Second line' in text
+    assert "Ignore this column" not in text
+
+
+@pytest.mark.parametrize(("source", "note"), [
+    ('=1+1', '=1+1'),
+    (' \t=1+1', '\t=1+1'),
+    ('" \t=1+1"', ' \t=1+1'),
+    ('\ufeff \uff1d1+1', '\ufeff \uff1d1+1'),
+    ('"\rCheck count"', '\rCheck count'),
+])
+def test_draft_csv_prefixes_formula_like_notes(tmp_path, source, note):
+    worksheet = tmp_path / "edited.csv"
+    worksheet.write_bytes(
+        ("Supplier,Store,Item number,Units per case,Actual cases,Notes\r\n"
+         f"00018,001,002410,12,1,{source}\r\n").encode("utf-8-sig")
+    )
+    output = tmp_path / "draft.csv"
+
+    main([*draft_arguments(output, worksheet=worksheet, note=EXAMPLE / "buyer-edits.batch.txt"), "--include-notes"])
+
+    _, rows = read_draft(output)
+    assert [row["Notes"] for row in rows] == ["'" + note, ""]
+    assert rows[0]["Amount (CAD)"] == "24.60"
+
+
+@pytest.mark.parametrize(("columns", "value", "error"), [
+    ("Buyer Notes", "Wrong column", "missing required columns: Notes"),
+    ("Notes,Notes", "One,Two", "duplicate header"),
+    ("Notes", "Check\x00stock", r"line 3, column 'notes':.*NUL"),
+], ids=("missing", "duplicate", "nul"))
+def test_bad_draft_notes_leave_existing_draft(tmp_path, capsys, columns, value, error):
+    worksheet = tmp_path / "edited.csv"
+    worksheet.write_bytes(
+        (f"Supplier,Store,Item number,Units per case,Actual cases,{columns}\r\n\r\n"
+         f"00018,001,002410,12,1,{value}\r\n").encode("utf-8-sig")
+    )
+    output = tmp_path / "draft.csv"
+    output.write_bytes(b"previous draft")
+
+    with pytest.raises(SystemExit) as exc:
+        main([*draft_arguments(output, worksheet=worksheet, note=EXAMPLE / "buyer-edits.batch.txt"), "--include-notes"])
+
+    assert exc.value.code == 1
+    assert re.search(error, capsys.readouterr().err)
+    assert output.read_bytes() == b"previous draft"

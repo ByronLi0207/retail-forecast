@@ -56,6 +56,48 @@ def read_csv(path):
         return list(csv.reader(stream))
 
 
+def test_prepare_reads_day_first_dates_in_all_exports(exports, tmp_path):
+    for index, header, rows in (
+        (0, "StoreCode,ItemNo,WeekStart,NetSalesEA", "North-01,000418,30/11/2026,35\n"),
+        (1, "StoreCode,ItemNo,AsOf,OnHandEA", "North-01,000418,07/12/2026,6\n"),
+        (2, "StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA",
+         "North-01,000418,001781,V-Dry,09/12/2026,24\nNorth-01,000418,001782,V-Dry,12/01/2027,18\n"),
+        (4, "StoreCode,ItemNo,WeekStart,Status", "North-01,000418,30/11/2026,available\n"),
+    ):
+        exports[index].write_text(f"{header}\n{rows}", encoding="utf-8")
+    output = tmp_path / "prepared"
+    main(["prepare-weekly-inputs", "--pos", str(exports[0]), "--stock", str(exports[1]),
+          "--open-pos", str(exports[2]), "--item-master", str(exports[3]), "--availability", str(exports[4]),
+          "--date-order", "dmy", "--output", str(output)])
+
+    assert read_csv(output / "sales.csv")[1:] == [["Item.000418", "2026-11-30", "35"]]
+    assert read_csv(output / "stock.csv")[1][:3] == ["Item.000418", "2026-12-07", "6"]
+    assert read_csv(output / "availability.csv")[1:] == [["Item.000418", "2026-11-30", "available"]]
+    assert read_csv(output / "receipts.csv")[1:] == [
+        ["Item.000418", "2026-12-09", "24"], ["Item.000418", "2027-01-12", "18"],
+    ]
+
+
+def test_prepare_sums_opening_stock_from_distinct_bins(exports, tmp_path, capsys):
+    exports[1].write_text(
+        "StoreCode,ItemNo,AsOf,OnHandEA,Bin Code\n"
+        "North-01,000418,2026-12-07,3,001\nNorth-01,000418,2026-12-07,8,1\n"
+        "North-02,000577,2026-12-07,40,001\nNorth-02,000577,2026-12-07,2,PICK-12\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "prepared"
+    main(["prepare-weekly-inputs", "--pos", str(exports[0]), "--stock", str(exports[1]),
+          "--open-pos", str(exports[2]), "--item-master", str(exports[3]), "--availability", str(exports[4]),
+          "--stock-by-bin", "--output", str(output)])
+
+    assert read_csv(output / "stock.csv") == [
+        ["sku", "as_of", "on_hand", "StoreCode", "ItemNo"],
+        ["Item.000418", "2026-12-07", "11", "North-01", "000418"],
+        ["Item.000577", "2026-12-07", "42", "North-02", "000577"],
+    ]
+    assert "Coverage: 2 with stock counts." in capsys.readouterr().out
+
+
 def test_prepare_seven_inputs_and_reconcile_original_pos_and_po(exports, tmp_path):
     output = tmp_path / "prepared"
     raw_po = exports[2].read_bytes()
@@ -329,3 +371,78 @@ def test_sunday_grid_errors_name_source_labels(sunday_single_pair, tmp_path, ext
 
     with pytest.raises(ValueError, match=hint):
         prepare_weekly_inputs(*sunday_single_pair, tmp_path / "prepared", week_anchor="sun")
+
+
+def test_day_first_keeps_exact_dates_with_bom_crlf_and_sunday_labels(sunday_single_pair, tmp_path):
+    pos, stock, ledger, _, availability = sunday_single_pair
+    pos.write_bytes(pos.read_bytes().replace(b"2027-01-03", b"3/1/2027"))
+    availability.write_bytes(availability.read_bytes().replace(b"2027-01-03", b"3/1/2027"))
+    stock.write_bytes(stock.read_bytes().replace(b"2027-01-04", b"2027/1/4"))
+    ledger.write_bytes(
+        ('StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,Expected Receipt Date,OpenEA,Description\r\n'
+         'North-01,000418,000021,V-Dry,7/1/2027,2027-05-06,"1,250.00",Caf\u00e9\r\n').encode("utf-8-sig")
+    )
+    output = tmp_path / "prepared"
+
+    result = prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun", day_first=True)
+
+    assert result.review_week == date(2027, 1, 4)
+    assert read_csv(output / "sales.csv")[1:] == [["Item.000418", "2026-12-28", "1200"]]
+    assert read_csv(output / "availability.csv")[1:] == [["Item.000418", "2026-12-28", "available"]]
+    assert read_csv(output / "receipts.csv")[1:] == [["Item.000418", "2027-01-07", "1250"]]
+
+
+@pytest.mark.parametrize(("source_date", "hint"), [
+    ("", "Use YYYY-MM-DD"),
+    ("12/31/2027", "Use YYYY-MM-DD"),
+    ("29/02/2027", "Use YYYY-MM-DD"),
+    ("12/01/2026", "The ETA was read as 2026-01-12"),
+], ids=("blank-exact", "month-first", "nonleap", "parsed-but-overdue"))
+def test_day_first_rejects_bad_receipt_without_falling_back(sunday_single_pair, tmp_path, source_date, hint):
+    sunday_single_pair[2].write_bytes(
+        ("StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,Expected Receipt Date,OpenEA\r\n\r\n"
+         f"North-01,000418,000021,V-Dry,{source_date},2027-01-07,12\r\n").encode("utf-8-sig")
+    )
+    output = tmp_path / "prepared"
+
+    with pytest.raises(ValueError, match=rf"open-pos\.csv\), line 3, column 'expecteddate':.*{hint}.*DD/MM/YYYY"):
+        prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun", day_first=True)
+    assert not output.exists()
+
+
+def test_bin_stock_accepts_one_unicode_bin_with_bom_crlf_and_grouped_count(sunday_single_pair, tmp_path):
+    sunday_single_pair[1].write_bytes(
+        ('StoreCode,ItemNo,AsOf,OnHandEA,BinCode\r\n'
+         'North-01,000418,4/1/2027,"1,250.00",R\u00e9serve-01\r\n').encode("utf-8-sig")
+    )
+    output = tmp_path / "prepared"
+
+    result = prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun", day_first=True, stock_by_bin=True)
+
+    assert result.stock_count == 1
+    assert read_csv(output / "stock.csv")[1:] == [["Item.000418", "2027-01-04", "1250", "North-01", "000418"]]
+
+
+@pytest.mark.parametrize(("rows", "error"), [
+    ('North-01,000418,2027-01-04,12,\r\n', r"line 3, column 'bincode': Use a nonblank"),
+    ('North-01,000418,2027-01-04,12,Pick-A\r\nNorth-01,000418,2027-01-04,3, pick-a \r\n',
+     r"line 4, column 'bincode': Use one stock count"),
+    ('North-01,000418,2027-01-04,"1\u202f250,00",001\r\n', r"line 3, column 'onhandea':.*whole units"),
+    ('North-01,000418,2027-01-04,999999999,001\r\nNorth-01,000418,2027-01-04,1,1\r\n',
+     r"line 3, column 'onhandea': The total opening stock.*nine digits"),
+], ids=("blank-bin", "duplicate-bin", "localized-count", "overflow"))
+def test_bin_stock_rejects_bad_records_without_replacing_stock(sunday_single_pair, tmp_path, rows, error):
+    sunday_single_pair[1].write_bytes(("StoreCode,ItemNo,AsOf,OnHandEA,BinCode\r\n\r\n" + rows).encode("utf-8-sig"))
+    output = tmp_path / "prepared"
+    output.mkdir()
+    previous = output / "stock.csv"
+    previous.write_bytes(b"previous stock")
+
+    with pytest.raises(ValueError, match=rf"stock\.csv\), {error}"):
+        prepare_weekly_inputs(*sunday_single_pair, output, week_anchor="sun", stock_by_bin=True)
+    assert previous.read_bytes() == b"previous stock"
+
+
+def test_bin_stock_needs_a_bin_header(exports, tmp_path):
+    with pytest.raises(ValueError, match="missing required columns: BinCode"):
+        prepare_weekly_inputs(*exports, tmp_path / "prepared", stock_by_bin=True)
