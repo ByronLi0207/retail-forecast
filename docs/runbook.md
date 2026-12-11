@@ -447,16 +447,25 @@ DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,,PO00082,2026-12-14,24
 
 The shortage quantity appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
 
-To chase the Wednesday receipt in the [dated example](#plan-with-actual-arrival-dates), run this after building its plan.
+After building the [dated example](#plan-with-actual-arrival-dates), run this command to list all four PO lines to chase, including the Wednesday receipt.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-weekly-review/lead_time_plan.csv \
   --open-pos examples/weekly-buy/open-pos.csv --output build-weekly-review/po-followup.csv
 ```
 
+```text
+4 PO lines to chase. 0 shortages without a matching PO.
+Wrote build-weekly-review/po-followup.csv.
+Wrote build-weekly-review/po-followup.batch.txt.
+```
+
 ```csv
 Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
 V-BEV,W02,000577,Chase PO,2026-12-07,4,001799,2026-12-09,48
+V-DRY,W01,000418,Chase PO,2026-12-07,16,001780,2026-12-16,6
+V-DRY,W01,000418,Chase PO,2026-12-07,,001781,2026-12-16,24
+V-PACK,W02,000702,Chase PO,2026-12-07,30,001795,2026-12-14,36
 ```
 
 ### Why a copied snapshot cannot be exported
