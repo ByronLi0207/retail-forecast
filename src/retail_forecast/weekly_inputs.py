@@ -23,6 +23,14 @@ from .data import (
 KEYS = ["storecode", "itemno"]
 KEY_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 KEY_HINT = "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit."
+BUSINESS_CENTRAL_PO_ALIASES = {
+    "locationcode": "storecode",
+    "no.": "itemno",
+    "documentno.": "ponumber",
+    "buy-fromvendorno.": "vendorcode",
+    "outstandingqty.(base)": "openea",
+}
+BUSINESS_CENTRAL_RECEIPT_DATE = "expectedreceiptdate"
 
 
 @dataclass(frozen=True)
@@ -38,12 +46,18 @@ class WeeklyInputs:
     receipt_units: int
 
 
-def _read_export(path, fields, label, *, extra_keys=(), optional_fields=()):
+def _read_export(path, fields, label, *, extra_keys=(), optional_fields=(), header_aliases=None):
     keys = ("StoreCode", "ItemNo", *extra_keys)
     frame = read_csv_fields(
         path, (*keys, *fields), label, optional_fields=optional_fields,
-        preserve_sku=True, compact_headers=True, skip_empty_records=True,
+        preserve_sku=True, compact_headers=True, skip_empty_records=True, header_aliases=header_aliases,
     )
+    if header_aliases:
+        # Keep normalized names in existing diagnostics and show original labels for aliases.
+        frame.attrs["source_columns"] = {
+            field: label for field, label in frame.attrs["source_columns"].items()
+            if "".join(label.lower().split()) in header_aliases
+        }
     for field in map(str.lower, keys):
         values = frame[field].str.strip()
         hint = KEY_HINT
@@ -139,7 +153,10 @@ def _read_availability(path, sold, sales):
 
 
 def _read_receipts(path, sold, stock, review):
-    source = _read_export(path, ("ExpectedDate", "OpenEA"), "Open PO ledger", extra_keys=("PONumber", "VendorCode"))
+    source = _read_export(
+        path, ("ExpectedDate", "OpenEA"), "Open PO ledger", extra_keys=("PONumber", "VendorCode"),
+        header_aliases={**BUSINESS_CENTRAL_PO_ALIASES, BUSINESS_CENTRAL_RECEIPT_DATE: "expecteddate"},
+    )
     counts = _export_counts(source["openea"])
     eta = source["expecteddate"]
     dates = _calendar_dates(eta, common_dates=True)

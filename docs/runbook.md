@@ -110,6 +110,8 @@ Use the original store and item codes, including leading zeros. An optional `SKU
 
 Use the headers above when renaming columns. CSVs accept UTF-8 with or without BOM, mixed header case and spaces, blank rows and empty trailing columns. Quote correctly grouped numbers such as `"1,250"`. The accepted date formats are `YYYY-MM-DD`, `YYYY/MM/DD` and US `MM/DD/YYYY`. In Excel, format day-first date columns as `yyyy-mm-dd` before saving as CSV UTF-8 and check that December 9, 2026 appears as `2026-12-09`.
 
+Both PO commands accept the headers in the [Business Central purchase-line example](../examples/weekly-buy/business-central-open-pos.csv) when the corresponding columns above are absent. Export open item lines with actual expected receipt dates and use `Outstanding Qty. (Base)` with eaches as the base unit.
+
 ```sh
 uv run --locked retail-forecast prepare-weekly-inputs \
   --pos examples/weekly-buy/pos-weekly.csv --stock examples/weekly-buy/stock.csv \
@@ -510,6 +512,8 @@ Run the [sample live build](#build-and-export-the-live-plan) to create `build-bu
 
 The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. This export also accepts `Branch Code` for `StoreCode`, `Open Qty` for `OpenEA` in eaches, and `ExpectedWeek` for `ExpectedDate`. Confirm missing arrival dates in the source PO. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt day and shows the first day of the gap. Both show the original ETA from the PO ledger.
 
+Include `POLine` or its alias `Line No.` to carry the source identifier into `PO line` for the matched purchases. In Excel, import that column as Text along with the other identifiers.
+
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_time_plan.csv \
   --open-pos build-buyer-inputs/open-pos.csv --output build-buyer/po-followup.csv
@@ -554,6 +558,14 @@ V-BEV,W02,000577,Chase PO,2026-12-07,4,001799,2026-12-09,48
 V-DRY,W01,000418,Chase PO,2026-12-09,16,001780,2026-12-16,6
 V-DRY,W01,000418,Chase PO,2026-12-09,,001781,2026-12-16,24
 V-PACK,W02,000702,Chase PO,2026-12-08,30,001795,2026-12-14,36
+```
+
+To reproduce the split PO, use `--open-pos examples/weekly-buy/business-central-open-pos.csv` in the [preparation command](#prepare-a-weekly-buying-batch), repeat the [dated forecast](#plan-with-actual-arrival-dates), then use that same `--open-pos` file in the follow-up command above. The preparer reports `Open POs: 2 lines and 24 EA in, 1 receipt row and 24 EA out.` The follow-up keeps both lines for the supplier call.
+
+```csv
+Supplier,Store,Item number,Action,First shortage date,Shortage (EA),PO number,PO line,Expected arrival,Open (EA)
+V-DRY,W01,000418,Chase PO,2026-12-09,16,001781,10000,2026-12-16,12
+V-DRY,W01,000418,Chase PO,2026-12-09,,001781,20000,2026-12-16,12
 ```
 
 ### Why a copied snapshot cannot be exported

@@ -7,6 +7,7 @@ from pathlib import Path
 from . import __version__
 from .data import _calendar_dates, _monday_dates, _unit_counts, _validate_csv_column, read_csv_fields
 from .handoff import write_handoff_file
+from .weekly_inputs import BUSINESS_CENTRAL_PO_ALIASES, BUSINESS_CENTRAL_RECEIPT_DATE
 
 
 STORE = "store"
@@ -24,7 +25,7 @@ PLAN_METADATA = {
 }
 HEADERS = (
     "Supplier", "Store", "Item number", "Action", "First shortage week", "Shortage (EA)",
-    "PO number", "Expected arrival", "Open (EA)",
+    "PO number", "PO line", "Expected arrival", "Open (EA)",
 )
 SOURCE_KEY = r"[^\W_][^\r\n]*"
 
@@ -118,12 +119,16 @@ def _read_shortages(path):
 def _read_open_pos(path, dated):
     keys = ("storecode", "itemno", "ponumber", "vendorcode")
     frame = read_csv_fields(
-        path, (*keys, "openea"), "Open PO ledger", optional_fields=("expectedweek", "expecteddate"),
+        path, (*keys, "openea"), "Open PO ledger",
+        optional_fields=("expectedweek", "expecteddate", BUSINESS_CENTRAL_RECEIPT_DATE, "poline"),
         compact_headers=True, skip_empty_records=True,
-        header_aliases={"branchcode": "storecode", "openqty": "openea"},
+        header_aliases={**BUSINESS_CENTRAL_PO_ALIASES, "branchcode": "storecode", "openqty": "openea",
+                        "lineno.": "poline"},
         expected_columns="StoreCode, ItemNo, PONumber, VendorCode, ExpectedDate or ExpectedWeek, OpenEA",
     )
     date_columns = [name for name in ("expectedweek", "expecteddate") if name in frame]
+    if not date_columns and BUSINESS_CENTRAL_RECEIPT_DATE in frame:
+        date_columns = [BUSINESS_CENTRAL_RECEIPT_DATE]
     if len(date_columns) != 1:
         _header_error(frame, "expectedweek", "Supply one arrival column named ExpectedWeek or ExpectedDate.")
     for column in keys:
@@ -131,6 +136,11 @@ def _read_open_pos(path, dated):
         _validate_csv_column(frame[column], ~key.str.fullmatch(SOURCE_KEY),
                              "Use a nonblank identifier on one line, beginning with a letter or digit.")
         frame[column] = key
+    if "poline" not in frame:
+        frame["poline"] = ""
+    line_numbers = frame["poline"].str.strip()
+    _validate_csv_column(frame["poline"], line_numbers.ne("") & ~line_numbers.str.fullmatch(SOURCE_KEY),
+                         "Use an original PO line identifier on one line, beginning with a letter or digit.")
     arrival = frame[date_columns[0]]
     _validate_csv_column(arrival, arrival.str.strip().eq(""),
                          "Fill in the expected arrival from the source PO before exporting.")
@@ -139,12 +149,12 @@ def _read_open_pos(path, dated):
     by_receipt = defaultdict(list)
     latest_receipt = {}
     source_keys = frame[list(keys)].itertuples(index=False, name=None)
-    for (store, item, po, supplier), expected, units in zip(source_keys, dates, counts):
+    for (store, item, po, supplier), expected, units, line in zip(source_keys, dates, counts, line_numbers):
         if units:
             day = expected.date()
             period = day if dated else day - timedelta(days=day.weekday())
             key = period.isoformat()
-            by_receipt[store, item, key].append((supplier, po, day.isoformat(), units))
+            by_receipt[store, item, key].append((supplier, po, line, day.isoformat(), units))
             latest_receipt[store, item] = max(key, latest_receipt.get((store, item), ""))
     return by_receipt, latest_receipt
 
@@ -181,30 +191,32 @@ def write_po_followup(
     for store, item, first_date, shortage, next_receipt in shortages:
         receipts = open_pos.get((store, item, next_receipt), ())
         if receipts:
-            matched.extend((supplier, store, item, "Chase PO", first_date, shortage, po, date, units)
-                           for supplier, po, date, units in receipts)
+            matched.extend((supplier, store, item, "Chase PO", first_date, shortage, po, line, date, units)
+                           for supplier, po, line, date, units in receipts)
         else:
             unexplained = next_receipt or latest_receipt.get((store, item), "") > first_date
             action = "Check PO ledger" if unexplained else "No open PO"
             supplier = suppliers.get((store, item), "")
             if item_master is not None and not supplier:
                 _header_error(master, "itemno", f"Add a VendorCode for StoreCode {store} and ItemNo {item}.")
-            unmatched.append((supplier, store, item, action, first_date, shortage, "", "", ""))
+            unmatched.append((supplier, store, item, action, first_date, shortage, "", "", "", ""))
     ordered = sorted(matched) + sorted(unmatched)
     if item_master is not None:
         ordered.sort(key=lambda row: (row[0].casefold(), row[4], row[1].casefold(), row[2].casefold()))
     rows = []
     shown_shortages = set()
-    for supplier, store, item, action, first_date, shortage, po, date, units in ordered:
+    for supplier, store, item, action, first_date, shortage, po, line, date, units in ordered:
         key = (store, item)
         quantity = "" if key in shown_shortages else shortage
-        rows.append((supplier, store, item, action, first_date, quantity, po, date, units))
+        rows.append((supplier, store, item, action, first_date, quantity, po, line, date, units))
         shown_shortages.add(key)
     headers = tuple(FIRST_DATE_HEADER if dated and header == "First shortage week" else header for header in HEADERS)
     if rows:
         keep = [i for i, column in enumerate(zip(*rows)) if any(value != "" for value in column)]
         headers = tuple(headers[i] for i in keep)
         rows = [tuple(row[i] for i in keep) for row in rows]
+    else:
+        headers = tuple(header for header in headers if header != "PO line")
     metadata.extend([
         *batch,
         ("Units", "Each (EA)"),

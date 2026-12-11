@@ -172,6 +172,32 @@ def test_dated_followup_accepts_erp_branch_code_and_open_qty(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("line_header", ["Line No.", "Line No.,POLine"])
+def test_followup_keeps_source_line_ids_on_split_po(tmp_path, line_header):
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text(
+        PLAN_HEADER.rstrip() + ",First shortage date\n"
+        "001-000418,001,000418,2026-12-07,2026-12-07,8,2026-12-10,2026-12-08\n",
+        encoding="utf-8",
+    )
+    ledger = tmp_path / "open-pos.csv"
+    first_line, second_line = ("00010", "00020") if line_header == "Line No." else ("99,00010", "99,00020")
+    ledger.write_text(
+        f"StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA,{line_header}\n"
+        f"001,000418,00008421,00018,2026-12-10,12,{first_line}\n"
+        f"001,000418,00008421,00018,2026-12-10,12,{second_line}\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "followup.csv"
+    assert write_po_followup(plan, ledger, output) == (2, 0)
+    headers, rows = read_table(output)
+    assert headers[6:9] == ["PO number", "PO line", "Expected arrival"]
+    assert [(row["PO number"], row["PO line"], row["Open (EA)"], row["Shortage (EA)"]) for row in rows] == [
+        ("00008421", "00010", "12", "8"),
+        ("00008421", "00020", "12", ""),
+    ]
+
+
 def test_ledger_header_error_includes_the_required_arrival_column(tmp_path):
     plan = tmp_path / "lead_time_plan.csv"
     plan.write_text("SKU,Review week\n", encoding="utf-8")

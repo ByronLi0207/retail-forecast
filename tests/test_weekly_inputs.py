@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from retail_forecast.cli import main
+from retail_forecast.po_followup import write_po_followup
 from retail_forecast.weekly_inputs import prepare_weekly_inputs
 
 
@@ -86,6 +87,36 @@ def test_prepare_seven_inputs_and_reconcile_original_pos_and_po(exports, tmp_pat
     assert read_csv(output / "availability.csv")[1] == ["Item.000418", "2026-11-23", "available"]
     assert read_csv(output / "lead-times.csv")[1] == ["Item.000418", "2", "North-01", "000418", "V-Dry"]
     assert read_csv(output / "packs.csv")[1] == ["Item.000418", "12", "24"]
+
+
+@pytest.mark.parametrize("canonical_headers", [False, True], ids=["export", "canonical-precedence"])
+def test_business_central_ledger_works_for_planning_and_followup(exports, tmp_path, canonical_headers):
+    ledger = exports[2]
+    header = ("Location Code,No.,Document No.,Buy-from Vendor No.,Expected Receipt Date,"
+              "Outstanding Qty. (Base),Outstanding Quantity")
+    row = 'North-01,000418,001781,00018,12/9/2026,"1,248.00",104'
+    if canonical_headers:
+        header += ",StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA"
+        row = "Ignore,Ignore,Ignore,Ignore,Ignore,Ignore,104,North-01,000418,001781,00018,12/9/2026,1248"
+    ledger.write_text(header + "\n" + row + "\n", encoding="utf-8-sig")
+
+    output = tmp_path / "prepared"
+    result = prepare_weekly_inputs(*exports, output)
+    assert result.open_units == result.receipt_units == 1248
+    assert read_csv(output / "receipts.csv")[1:] == [["Item.000418", "2026-12-09", "1248"]]
+
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text(
+        "SKU,Store,Item number,Review week,First shortage week,First shortage date,"
+        "Short in first shortage week (units),Next open receipt\n"
+        "Item.000418,North-01,000418,2026-12-07,2026-12-07,2026-12-08,8,2026-12-09\n",
+        encoding="utf-8",
+    )
+    followup = tmp_path / "followup.csv"
+    assert write_po_followup(plan, ledger, followup) == (1, 0)
+    assert read_csv(followup)[1:] == [
+        ["00018", "North-01", "000418", "Chase PO", "2026-12-08", "8", "001781", "2026-12-09", "1248"],
+    ]
 
 
 @pytest.mark.parametrize(
