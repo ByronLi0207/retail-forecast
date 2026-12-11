@@ -85,7 +85,7 @@ def write_order_draft(
     format_name = handoff_format(output)
     batch = _batch_details(note_path)
     worksheet = _read_worksheet(worksheet_path)
-    master = _read_export(master_path, ("unitspercase", "casecostcad"), "Item master", extra_keys=("vendorcode",))
+    master = _read_export(master_path, ("UnitsPerCase", "CaseCostCAD"), "Item master", extra_keys=("VendorCode",))
     keys = master[["storecode", "itemno"]].apply(lambda column: column.str.upper())
     _validate_csv_column(master["itemno"], keys.duplicated(), "Use one item master row per store and item.")
     packs = _export_counts(master["unitspercase"])

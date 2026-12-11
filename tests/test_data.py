@@ -142,15 +142,15 @@ def test_inventory_accepts_multiple_blank_export_tail_columns(tmp_path):
 
 @pytest.mark.parametrize(("contents", "issue"), [
     ("Store Code,Item Number,Week Start,Quantity Sold,\n007,001204,2026-11-30,14,\n",
-     "column 'itemno': missing required column"),
+     "missing required columns: ItemNo, NetSalesEA"),
     ("", "missing CSV header"),
 ])
 def test_csv_header_error_lists_the_full_expected_schema(tmp_path, contents, issue):
     path = tmp_path / "pos.csv"
     path.write_bytes(contents.encode("utf-8-sig"))
-    fields = ("storecode", "itemno", "weekstart", "netsalesea")
+    fields = ("StoreCode", "ItemNo", "WeekStart", "NetSalesEA")
 
-    with pytest.raises(ValueError, match=rf"pos\.csv\), line 1, .*{issue}.*Expected columns: {', '.join(fields)}"):
+    with pytest.raises(ValueError, match=rf"pos\.csv\), line 1: {issue}.*Expected columns: {', '.join(fields)}"):
         read_csv_fields(path, fields, "POS weekly sales", compact_headers=True)
 
 

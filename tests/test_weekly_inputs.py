@@ -113,6 +113,28 @@ def test_prepare_bad_exports_report_original_file_line_and_column(exports, tmp_p
 
 
 @pytest.mark.parametrize(
+    ("header", "issue"),
+    [
+        ("StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate", "missing required columns: OpenEA"),
+        ("StoreCode,ItemNo,PONumber,VendorCode", "missing required columns: ExpectedDate, OpenEA"),
+        ("", "missing CSV header"),
+    ],
+    ids=("one-missing", "two-missing", "no-header"),
+)
+def test_prepare_po_header_error_names_documented_columns(exports, tmp_path, header, issue):
+    exports[2].write_text(header + "\n", encoding="utf-8-sig")
+    output = tmp_path / "prepared"
+
+    with pytest.raises(ValueError, match=r"open-pos\.csv\), line 1") as error:
+        prepare_weekly_inputs(*exports, output)
+
+    message = str(error.value)
+    assert issue in message
+    assert "Expected columns: StoreCode, ItemNo, PONumber, VendorCode, ExpectedDate, OpenEA." in message
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
     ("index", "before", "day_first", "message"),
     [
         pytest.param(1, "12/7/2026", "07/12/2026", r"stock\.csv\), line 3, column 'asof': Use a Monday",

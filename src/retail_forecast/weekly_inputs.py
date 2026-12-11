@@ -39,12 +39,12 @@ class WeeklyInputs:
 
 
 def _read_export(path, fields, label, *, extra_keys=(), optional_fields=()):
-    keys = (*KEYS, *extra_keys)
+    keys = ("StoreCode", "ItemNo", *extra_keys)
     frame = read_csv_fields(
         path, (*keys, *fields), label, optional_fields=optional_fields,
         preserve_sku=True, compact_headers=True, skip_empty_records=True,
     )
-    for field in keys:
+    for field in map(str.lower, keys):
         values = frame[field].str.strip()
         hint = KEY_HINT
         pattern = KEY_PATTERN
@@ -74,8 +74,8 @@ def _attach_sku(frame, items, message):
 
 
 def _read_master(path):
-    master = _read_export(path, ("unitspercase", "minimumorderea", "leadweeks"), "Item master",
-                          extra_keys=("vendorcode",), optional_fields=("sku",))
+    master = _read_export(path, ("UnitsPerCase", "MinimumOrderEA", "LeadWeeks"), "Item master",
+                          extra_keys=("VendorCode",), optional_fields=("sku",))
     duplicate = master[KEYS].apply(lambda column: column.str.upper()).duplicated()
     _validate_csv_column(master["itemno"], duplicate, "Use one item master row per store and item.")
     if "source_sku" in master:
@@ -94,7 +94,7 @@ def _read_master(path):
 
 
 def _read_pos(path, items):
-    sales = _read_export(path, ("weekstart", "netsalesea"), "POS weekly sales")
+    sales = _read_export(path, ("WeekStart", "NetSalesEA"), "POS weekly sales")
     if sales.empty:
         _missing_rows(sales, "weekstart", "Add weekly POS records.")
     _attach_sku(sales, items, "Add this StoreCode and ItemNo to the item master or correct the POS keys.")
@@ -115,7 +115,7 @@ def _read_pos(path, items):
 
 
 def _read_stock(path, sold, review):
-    stock = _read_export(path, ("asof", "onhandea"), "Stock on hand")
+    stock = _read_export(path, ("AsOf", "OnHandEA"), "Stock on hand")
     _attach_sku(stock, sold, "Use a store and item present in the weekly POS export.")
     dates = _monday_dates(stock["asof"], common_dates=True)
     _validate_csv_column(stock["asof"], dates.ne(pd.Timestamp(review)), f"Supply opening stock for Monday {review}.")
@@ -124,7 +124,7 @@ def _read_stock(path, sold, review):
 
 
 def _read_availability(path, sold, sales):
-    availability = _read_export(path, ("weekstart", "status"), "On-shelf availability")
+    availability = _read_export(path, ("WeekStart", "Status"), "On-shelf availability")
     _attach_sku(availability, sold, "Use a store and item present in the weekly POS export.")
     dates = _monday_dates(availability["weekstart"], common_dates=True)
     _validate_csv_column(availability["weekstart"], ~dates.between(sales["weekstart"].min(), sales["weekstart"].max()),
@@ -139,7 +139,7 @@ def _read_availability(path, sold, sales):
 
 
 def _read_receipts(path, sold, stock, review):
-    source = _read_export(path, ("expecteddate", "openea"), "Open PO ledger", extra_keys=("ponumber", "vendorcode"))
+    source = _read_export(path, ("ExpectedDate", "OpenEA"), "Open PO ledger", extra_keys=("PONumber", "VendorCode"))
     counts = _export_counts(source["openea"])
     eta = source["expecteddate"]
     dates = _calendar_dates(eta, common_dates=True)

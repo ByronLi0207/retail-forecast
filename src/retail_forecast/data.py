@@ -99,8 +99,13 @@ def read_csv_fields(
     header_aliases: dict[str, str] | None = None, expected_columns: str | None = None,
 ) -> pd.DataFrame:
     """Read the declared columns and keep physical line locations for validation."""
+    def header_key(name: str) -> str:
+        name = name.strip().lower()
+        return "".join(name.split()) if compact_headers else name
+
     content = path.read_bytes()
     location = f"{label} CSV ({path.name})"
+    required = {header_key(name): name for name in fields}
     expected_columns = expected_columns or ", ".join(fields)
     try:
         decoded = content.decode("utf-8-sig")
@@ -132,21 +137,19 @@ def read_csv_fields(
             continue
         if header is None:
             header_line = line
-            header = [name.strip().lower() for name in row]
-            if compact_headers:
-                header = ["".join(name.split()) for name in header]
+            header = [header_key(name) for name in row]
             if header_aliases:
                 header = [header_aliases.get(name, name) for name in header]
             for position, name in enumerate(header):
                 if name and name in header[:position]:
                     raise ValueError(f"{location}, line {line}, column {name!r}: duplicate header.")
-            for name in fields:
-                if name not in header:
-                    raise ValueError(
-                        f"{location}, line {line}, column {name!r}: missing required column. "
-                        f"Expected columns: {expected_columns}."
-                    )
-            positions = [position for position, name in enumerate(header) if name in fields + optional_fields]
+            missing = [name for key, name in required.items() if key not in header]
+            if missing:
+                raise ValueError(
+                    f"{location}, line {line}: missing required columns: {', '.join(missing)}. "
+                    f"Add them to the comma-separated header. Expected columns: {expected_columns}."
+                )
+            positions = [position for position, name in enumerate(header) if name in required or name in optional_fields]
             unnamed_positions = [position for position, name in enumerate(header) if not name]
             continue
         if len(row) != len(header):
@@ -166,7 +169,8 @@ def read_csv_fields(
         lines.append(line)
     if header is None:
         raise ValueError(
-            f"{location}, line 1, column {fields[0]!r}: missing CSV header. Expected columns: {expected_columns}."
+            f"{location}, line 1: missing CSV header. Add a comma-separated header row. "
+            f"Expected columns: {expected_columns}."
         )
 
     frame = pd.DataFrame(rows, columns=[header[position] for position in positions], dtype="string")
