@@ -66,6 +66,57 @@ def test_weekly_plan_exports_only_the_selected_store(two_store_batch, tmp_path, 
     assert "Store: 001\n" in output.with_suffix(".batch.txt").read_text(encoding="utf-8")
 
 
+def test_weekly_plan_option_exports_suggested_eaches(two_store_batch, tmp_path):
+    snapshot, master = two_store_batch
+    payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    review_week = payload["summary"]["forecast_week"]
+    payload["summary"].update(run_mode="historical", approval_expires_at=None)
+    north, south = payload["skus"]
+    for product in (north, south):
+        product.update(
+            inventory_as_of=review_week, receipt_source="provided", receipt_attested_as_of=review_week,
+            review_required=False, protection_calibration_n=20, protection_calibration_weeks=20,
+            hold_reasons=[],
+        )
+    north.update(
+        raw_order_quantity=21, pack_size=6, minimum_order_quantity=0, order_quantity=24,
+        order_status="scenario_ready", scenario_quantity=24,
+    )
+    south.update(on_hand=30, order_status="no_order")
+    payload["skus"].append({
+        **north, "sku": "NORTH-FOLDER", "order_status": "hold", "scenario_quantity": None,
+        "receipt_attested_as_of": None, "hold_reasons": ["unverified_receipts"],
+    })
+    snapshot.write_text(json.dumps(payload), encoding="utf-8")
+    master.write_text(
+        "SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase\n"
+        "NORTH-NOTEBOOK,001,000910,CAMPUS-SUP,6\n"
+        "SOUTH-NOTEBOOK,1,000910,CAMPUS-SUP,1\n"
+        "NORTH-FOLDER,001,000911,CAMPUS-SUP,6\n"
+        "NORTH-BINDER,001,000912,CAMPUS-SUP,6\n",
+        encoding="utf-8",
+    )
+    args = ["export-weekly-plan", "--snapshot", str(snapshot), "--item-master", str(master)]
+    standard, detailed, store = (tmp_path / name for name in ("standard.csv", "detailed.csv", "store.md"))
+    main([*args, "--output", str(standard)])
+    main([*args, "--include-eaches", "--output", str(detailed)])
+    main([*args, "--include-eaches", "--store", "001", "--output", str(store)])
+
+    rows = read_rows(detailed)
+    assert list(rows[0])[4:7] == ["Suggested cases", "Suggested (EA)", "This week due (EA by date)"]
+    assert {(row["Store"], row["Item number"]): row["Suggested (EA)"] for row in rows} == {
+        ("001", "000910"): "24", ("1", "000910"): "0", ("001", "000911"): "", ("001", "000912"): "",
+    }
+    assert all("Suggested (EA)" not in row for row in read_rows(standard))
+    for row in rows:
+        del row["Suggested (EA)"]
+    assert rows == read_rows(standard)
+    report = store.read_text(encoding="utf-8")
+    assert "| Suggested cases | Suggested (EA) |" in report
+    assert "| CAMPUS-SUP | 001 | 000910 | Test order | 4 | 24 |" in report
+    assert "| CAMPUS-SUP | 1 |" not in report
+
+
 def test_store_handoff_matches_exact_case_in_a_bom_crlf_master(two_store_batch, tmp_path, capsys):
     snapshot, master = two_store_batch
     master.write_bytes(

@@ -189,6 +189,22 @@ uv run --locked retail-forecast prepare-weekly-inputs --week-anchor sun \
   --item-master examples/weekly-buy/items.csv --output build-sunday-inputs
 ```
 
+If POS and on-shelf checks label the same Monday-to-Sunday week with different days, set `--availability-week-anchor` for the checks. The example pairs Sunday POS labels with the original Monday `WeekStart` labels and writes both as Mondays.
+
+```sh
+uv run --locked retail-forecast prepare-weekly-inputs --week-anchor sun --availability-week-anchor mon \
+  --pos "$week_end/pos-weekly.csv" --availability examples/weekly-buy/availability.csv \
+  --stock examples/weekly-buy/stock.csv --open-pos examples/weekly-buy/open-pos.csv \
+  --item-master examples/weekly-buy/items.csv --output "$week_end/mixed"
+grep '^W02-000577,2026-11-30,' "$week_end/mixed/sales.csv"
+grep '^W02-000577,2026-11-30,' "$week_end/mixed/availability.csv"
+```
+
+```text
+W02-000577,2026-11-30,20
+W02-000577,2026-11-30,available
+```
+
 ### Plan with actual arrival dates
 
 The dated example can be replayed any time in historical mode. For a current batch, confirm the stock count excludes all still-open receipts. Run the same command with `--live --business-timezone America/Vancouver --live-availability build-weekly-inputs/availability.csv`, using your business timezone and actual review date.
@@ -222,7 +238,7 @@ The `run` warning counts store-item pairs projected to run short before an open 
 
 The handoff includes zero-order rows and holds. The dated projection spreads the weekly sales forecast evenly across seven days and credits receipts before sales on the due date. The first gap counts projected unmet sales in the first affected week, stopping at the next scheduled receipt if it arrives earlier. The projection uses current stock and open receipts. It leaves out the proposed order. Review gaps with the buyer and use the [live approval export](#build-and-export-the-live-plan) before ordering.
 
-The Markdown file includes the batch settings above the table and leaves out empty columns. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. The CSV always has the eight columns shown above. Import supplier, store and item identifiers as Text to retain leading zeros.
+The Markdown file includes the batch settings above the table and leaves out empty columns. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. The default CSV has the eight columns shown above. Import supplier, store and item identifiers as Text to retain leading zeros.
 
 For a store handoff, pass `--store` with the exact `StoreCode` and keep the full batch item master. The table and console totals cover only that store, and the batch note or Markdown names it.
 
@@ -235,6 +251,19 @@ uv run --locked retail-forecast export-weekly-plan --snapshot build-weekly-revie
 6 store-item rows. 48 EA due this week. Projected shortages during the protection window affect 6 of those rows.
 Wrote build-weekly-review/W02.csv.
 Wrote build-weekly-review/W02.batch.txt.
+```
+
+Pass `--include-eaches` when handing off the case-rounded order quantities to a team that works in eaches. `Suggested (EA)` shows `0` when no order is needed and is blank for holds or items outside the forecast.
+
+```sh
+uv run --locked retail-forecast export-weekly-plan --snapshot build-weekly-review/snapshot.json \
+  --item-master build-weekly-inputs/items.csv --store W02 --include-eaches --output build-weekly-review/W02-eaches.csv
+sed -n '1p; /,W02,000577,/p' build-weekly-review/W02-eaches.csv
+```
+
+```text
+Supplier,Store,Item number,Decision,Suggested cases,Suggested (EA),This week due (EA by date),First gap date,First gap (EA)
+V-BEV,W02,000577,Test order,2,12,2026-12-09 (48),2026-12-07,4
 ```
 
 ## Test lead time and cost assumptions

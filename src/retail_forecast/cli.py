@@ -84,7 +84,9 @@ def main(argv=None):
     prepare.add_argument("--item-master", type=Path, required=True, help="Supplier, case and lead time CSV.")
     prepare.add_argument("--availability", type=Path, required=True, help="Weekly availability evidence CSV.")
     prepare.add_argument("--week-anchor", default="mon", metavar="DAY",
-                         help="Weekday labeling both POS and availability, from mon through sun. Defaults to mon.")
+                         help="Weekday labeling POS and, by default, availability. Use mon through sun (default mon).")
+    prepare.add_argument("--availability-week-anchor", metavar="DAY",
+                         help="Weekday labeling availability, from mon through sun. Defaults to --week-anchor.")
     prepare.add_argument("--date-order", choices=("mdy", "dmy"), default="mdy",
                          help="Order for slash dates ending in the year. Defaults to mdy (month/day/year).")
     prepare.add_argument("--stock-by-bin", action="store_true",
@@ -94,6 +96,8 @@ def main(argv=None):
     weekly.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"), help="A completed build's snapshot.")
     weekly.add_argument("--item-master", type=Path, required=True, help="The batch item master with original buying keys.")
     weekly.add_argument("--store", help="Export only this exact StoreCode from the batch item master.")
+    weekly.add_argument("--include-eaches", action="store_true",
+                        help="Show suggested order units in eaches alongside cases.")
     weekly.add_argument("--output", type=Path, required=True, help="Write a .csv or .md plan.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
@@ -170,6 +174,7 @@ def main(argv=None):
             inputs = prepare_weekly_inputs(
                 arguments.pos, arguments.stock, arguments.open_pos, arguments.item_master,
                 arguments.availability, arguments.output, week_anchor=arguments.week_anchor,
+                availability_week_anchor=arguments.availability_week_anchor,
                 day_first=arguments.date_order == "dmy", stock_by_bin=arguments.stock_by_bin,
             )
         except (ValueError, OSError) as exc:
@@ -192,6 +197,7 @@ def main(argv=None):
         try:
             count, open_units, gaps = write_weekly_plan(
                 arguments.snapshot, arguments.item_master, arguments.output, store=arguments.store,
+                include_eaches=arguments.include_eaches,
             )
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Weekly plan export failed: {exc}\n")

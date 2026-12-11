@@ -343,6 +343,27 @@ def test_sunday_labels_keep_exact_columns_across_year_boundary(sunday_single_pai
     assert read_csv(output / "receipts.csv")[1:] == [["Item.000418", "2027-01-07", "12"]]
 
 
+def test_prepare_aligns_sunday_pos_with_monday_availability(sunday_single_pair, tmp_path, capsys):
+    pos, stock, ledger, items, availability = sunday_single_pair
+    availability.write_bytes(
+        ("StoreCode,ItemNo,WeekStart,Week Ending,Status\r\n"
+         "North-01,000418,2026-12-28,2027-01-04,available\r\n").encode("utf-8-sig")
+    )
+    output = tmp_path / "prepared"
+
+    main([
+        "prepare-weekly-inputs", "--pos", str(pos), "--stock", str(stock),
+        "--open-pos", str(ledger), "--item-master", str(items), "--availability", str(availability),
+        "--week-anchor", "sun", "--availability-week-anchor", "mon", "--output", str(output),
+    ])
+
+    assert "for 2027-01-04." in capsys.readouterr().out
+    assert read_csv(output / "sales.csv")[1:] == [["Item.000418", "2026-12-28", "1200"]]
+    assert read_csv(output / "availability.csv")[1:] == [["Item.000418", "2026-12-28", "available"]]
+    assert read_csv(output / "stock.csv")[1][:3] == ["Item.000418", "2027-01-04", "8"]
+    assert read_csv(output / "receipts.csv")[1:] == [["Item.000418", "2027-01-07", "12"]]
+
+
 @pytest.mark.parametrize(("index", "old", "new", "error"), [
     (0, "1,200.00", "1\u202f200,00", r"pos\.csv\), line 2, column 'netsalesea':.*whole units"),
     (4, "2027-01-03,2026-12-28", ",2027-01-03",

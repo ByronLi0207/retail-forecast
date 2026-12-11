@@ -20,7 +20,7 @@ DECISIONS = {
 }
 
 
-def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None):
+def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None, include_eaches: bool = False):
     summary, products = _read_snapshot(snapshot)
     master = _read_item_master(item_master)
     missing = sorted(products.keys() - set(master["sku"]))
@@ -37,6 +37,7 @@ def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None
         keys = (item.vendorcode, item.storecode, item.itemno)
         product = products.get(item.sku)
         decision, cases, gap_date, gap_units = "Check item outside forecast", None, None, None
+        order_units = None
         arrivals = summary.unmodeled_receipts_this_week.get(item.sku, {})
         if product is not None:
             pack = product.pack_size or 1
@@ -49,7 +50,8 @@ def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None
                 reason = ", ".join(HOLD_LABELS.get(code, code) for code in product.hold_reasons)
                 decision = f"On hold: {reason}"
             else:
-                decision, cases = DECISIONS[product.order_status], product.order_quantity // pack
+                order_units = product.order_quantity
+                decision, cases = DECISIONS[product.order_status], order_units // pack
             arrivals = {receipt.due_week: receipt.units for receipt in product.qualifying_receipts
                         if receipt.due_week < next_monday}
             gap_date = product.first_shortage_date or product.first_shortage_week
@@ -59,10 +61,11 @@ def write_weekly_plan(snapshot, item_master, output, *, store: str | None = None
         open_units += sum(arrivals.values())
         due = ", ".join(f"{day} ({units})" for day, units in sorted(arrivals.items()))
         gaps += gap_date is not None
-        rows.append((*keys, decision, cases, due, gap_date, gap_units))
+        quantities = (cases, order_units) if include_eaches else (cases,)
+        rows.append((*keys, decision, *quantities, due, gap_date, gap_units))
 
     rows.sort(key=lambda row: tuple(key.casefold() for key in row[:3]))
-    columns = COLUMNS
+    columns = (*COLUMNS[:5], "Suggested (EA)", *COLUMNS[5:]) if include_eaches else COLUMNS
     if output.suffix.lower() == ".md":
         populated = [index for index in range(len(columns)) if any(row[index] not in (None, "") for row in rows)]
         columns = tuple(columns[index] for index in populated)

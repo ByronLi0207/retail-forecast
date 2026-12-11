@@ -255,15 +255,20 @@ def _publish_inputs(output, files, source_paths):
 
 def prepare_weekly_inputs(
     pos_path: Path, stock_path: Path, po_path: Path, item_path: Path, availability_path: Path, output: Path,
-    *, week_anchor: str = "mon", day_first: bool = False, stock_by_bin: bool = False,
+    *, week_anchor: str = "mon", availability_week_anchor: str | None = None,
+    day_first: bool = False, stock_by_bin: bool = False,
 ) -> WeeklyInputs:
     """Prepare the planning batch and reconcile positive open purchase order lines."""
+    if availability_week_anchor is None:
+        availability_week_anchor = week_anchor
+    elif availability_week_anchor not in WEEK_ANCHORS:
+        raise ValueError(f"Choose an availability week anchor from {', '.join(WEEK_ANCHORS)}.")
     master = _read_master(item_path)
     sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"], week_anchor, day_first)
     master = master.loc[master["sku"].isin(sales["sku"])]
     sold = master.set_index(KEYS)["sku"]
     stock = _read_stock(stock_path, sold, review, day_first, stock_by_bin)
-    availability = _read_availability(availability_path, sold, sales, week_anchor, day_first)
+    availability = _read_availability(availability_path, sold, sales, availability_week_anchor, day_first)
     lines, receipts = _read_receipts(po_path, sold, stock, review, day_first)
     identifiers = {"storecode": "StoreCode", "itemno": "ItemNo", "vendorcode": "VendorCode"}
     files = {
