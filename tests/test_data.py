@@ -5,7 +5,8 @@ import pandas as pd
 import pytest
 
 from retail_forecast.data import (
-    FIELDS, clean_invoice_lines, prepare_data, read_availability, read_inbound, read_weekly_sales, read_workbook,
+    FIELDS, clean_invoice_lines, prepare_data, read_availability, read_csv_fields, read_inbound, read_weekly_sales,
+    read_workbook,
 )
 from retail_forecast.pipeline import read_inventory
 
@@ -127,6 +128,30 @@ def test_inventory_rejects_values_under_an_unnamed_header(tmp_path):
 
     path.write_text('sku,as_of,on_hand,\nPANTRY-LG,2024-12-30,"1,200",\n')
     assert read_inventory(path)["on_hand"].tolist() == [1200]
+
+
+def test_inventory_accepts_multiple_blank_export_tail_columns(tmp_path):
+    path = tmp_path / "stock.csv"
+    path.write_bytes("sku,as_of,on_hand,,\r\nPANTRY-LG,2024-12-30,12,,\r\n".encode("utf-8-sig"))
+    assert read_inventory(path)["on_hand"].tolist() == [12]
+
+    path.write_text("sku,as_of,on_hand,,\nPANTRY-LG,2024-12-30,12,,stray\n")
+    with pytest.raises(ValueError, match=r"stock\.csv\), line 2, column 5:.*unnamed header"):
+        read_inventory(path)
+
+
+@pytest.mark.parametrize(("contents", "issue"), [
+    ("Store Code,Item Number,Week Start,Quantity Sold,\n007,001204,2026-11-30,14,\n",
+     "column 'itemno': missing required column"),
+    ("", "missing CSV header"),
+])
+def test_csv_header_error_lists_the_full_expected_schema(tmp_path, contents, issue):
+    path = tmp_path / "pos.csv"
+    path.write_bytes(contents.encode("utf-8-sig"))
+    fields = ("storecode", "itemno", "weekstart", "netsalesea")
+
+    with pytest.raises(ValueError, match=rf"pos\.csv\), line 1, .*{issue}.*Expected columns: {', '.join(fields)}"):
+        read_csv_fields(path, fields, "POS weekly sales", compact_headers=True)
 
 
 def test_weekly_sales_round_trips_through_locked_parquet_engine(tmp_path):

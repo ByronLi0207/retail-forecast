@@ -148,10 +148,15 @@ def main(argv=None):
             )
         except (ValueError, OSError) as exc:
             parser.exit(1, f"Weekly input preparation failed: {exc}\n")
-        print(f"Prepared {inputs.item_count} store-item pairs across {inputs.store_count} stores for {inputs.review_week}.")
+        pairs = "pair" if inputs.item_count == 1 else "pairs"
+        stores = "store" if inputs.store_count == 1 else "stores"
+        lines = "line" if inputs.po_line_count == 1 else "lines"
+        rows = "receipt row" if inputs.receipt_row_count == 1 else "receipt rows"
+        print(f"Prepared {inputs.item_count} store-item {pairs} across "
+              f"{inputs.store_count} {stores} for {inputs.review_week}.")
         print(f"Coverage: {inputs.stock_count} with stock counts. {inputs.availability_count} with availability records.")
-        print(f"Open POs: {inputs.po_line_count} lines and {inputs.open_units} EA in, "
-              f"{inputs.receipt_row_count} receipt rows and {inputs.receipt_units} EA out.")
+        print(f"Open POs: {inputs.po_line_count} {lines} and {inputs.open_units} EA in, "
+              f"{inputs.receipt_row_count} {rows} and {inputs.receipt_units} EA out.")
         print(f"Wrote 7 planning CSVs to {arguments.output}.")
         return
     if arguments.command == "export-weekly-plan":

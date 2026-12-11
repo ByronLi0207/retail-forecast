@@ -13,7 +13,7 @@ Rebuild the historical demand forecasts, evaluate buying policies, and hand the 
 
 ## Pilot on retailer weekly sales
 
-The README command writes to `build/`. Use `--output` to save this forecast separately.
+The README purchase plan writes to `build-pilot/`. The sales-only command below writes to `build-sales-only/`.
 
 ```bash
 uv run --locked retail-forecast run \
@@ -76,7 +76,9 @@ The [weekly buying example](../examples/weekly-buy/) is synthetic. It covers 64 
 | Item master | `StoreCode,ItemNo,VendorCode,UnitsPerCase,MinimumOrderEA,LeadWeeks` |
 | On-shelf checks | `StoreCode,ItemNo,WeekStart,Status` |
 
-Use the original store and item codes, including leading zeros. An optional `SKU` in the master supplies an existing unique code for each store-item pair. Otherwise the preparer joins the codes with a hyphen. Give each pair one POS row per complete Monday-starting week. Use `available` or `unavailable` for confirmed on-shelf status. Leave out rows with unknown status. The exports accept UTF-8 with or without BOM, mixed header case and spaces, blank rows, and dates in `YYYY-MM-DD`, `YYYY/MM/DD` or `MM/DD/YYYY` format. Quote correctly grouped numbers such as `"1,250"`.
+Use the original store and item codes, including leading zeros. An optional `SKU` in the master supplies an existing unique code for each store-item pair. Otherwise the preparer joins the codes with a hyphen. Give each pair one POS row per complete Monday-starting week. Verify blank sales counts against the source and enter `0` for confirmed zero sales. Use `available` or `unavailable` for confirmed on-shelf status. Leave out rows with unknown status.
+
+Use the headers above when renaming columns. CSVs accept UTF-8 with or without BOM, mixed header case and spaces, blank rows and empty trailing columns. Quote correctly grouped numbers such as `"1,250"`. The accepted date formats are `YYYY-MM-DD`, `YYYY/MM/DD` and US `MM/DD/YYYY`. In Excel, format day-first date columns as `yyyy-mm-dd` before saving as CSV UTF-8 and check that December 9, 2026 appears as `2026-12-09`.
 
 ```sh
 uv run --locked retail-forecast prepare-weekly-inputs \
@@ -417,7 +419,7 @@ Run the export just before buyer review. Pass the buyer's current output directo
 
 Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/snapshot.json` and use the [bundled item master](../examples/buyer_items.csv) for the export. Case sizes are eaches (EA) per case.
 
-For your own batch, pass `--item-master` with a UTF-8 CSV using `SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase`. Use the batch key in `SKU` and your original store, item and supplier codes in the other columns. Each ready SKU needs one row and a case size that matches the batch's ordering constraints. A batch without pack constraints uses one unit per case.
+For a batch made with `prepare-weekly-inputs`, pass its `items.csv` to `--item-master`. If you make this file yourself, use a UTF-8 CSV with `SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase`. Use the batch key in `SKU` and your original store, item and supplier codes in the other columns. Each ready SKU needs one row and a case size that matches the batch's ordering constraints. A batch without pack constraints uses one unit per case.
 
 ```sh
 uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json \

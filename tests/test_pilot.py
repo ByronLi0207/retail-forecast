@@ -146,6 +146,29 @@ def test_sales_only_cli_explains_stock_hold_and_points_to_forecasts(tmp_path, ca
     assert (output / "forecasts.csv").is_file()
 
 
+def test_weekly_preparation_cli_uses_singular_counts_for_one_store_and_item(tmp_path, capsys):
+    exports = {
+        "pos": "StoreCode,ItemNo,WeekStart,NetSalesEA\n007,001204,2026-11-30,14\n",
+        "stock": "StoreCode,ItemNo,AsOf,OnHandEA\n007,001204,2026-12-07,5\n",
+        "open-pos": "StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\n"
+                    "007,001204,PO-018,BEV-LOCAL,2026-12-09,12\n",
+        "item-master": "StoreCode,ItemNo,VendorCode,UnitsPerCase,MinimumOrderEA,LeadWeeks\n"
+                       "007,001204,BEV-LOCAL,6,12,1\n",
+        "availability": "StoreCode,ItemNo,WeekStart,Status\n007,001204,2026-11-30,available\n",
+    }
+    arguments = ["prepare-weekly-inputs", "--output", str(tmp_path / "prepared")]
+    for name, content in exports.items():
+        path = tmp_path / f"{name}.csv"
+        path.write_text(content, encoding="utf-8-sig")
+        arguments.extend((f"--{name}", str(path)))
+
+    main(arguments)
+
+    messages = capsys.readouterr().out.splitlines()
+    assert "Prepared 1 store-item pair across 1 store for 2026-12-07." in messages
+    assert "Open POs: 1 line and 12 EA in, 1 receipt row and 12 EA out." in messages
+
+
 def test_settings_rejected_before_public_download(tmp_path, monkeypatch):
     def forbid_download(_):
         pytest.fail("An invalid run must not attempt a download")

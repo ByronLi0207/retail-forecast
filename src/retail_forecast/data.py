@@ -134,11 +134,14 @@ def read_csv_fields(
             if compact_headers:
                 header = ["".join(name.split()) for name in header]
             for position, name in enumerate(header):
-                if name in header[:position]:
+                if name and name in header[:position]:
                     raise ValueError(f"{location}, line {line}, column {name!r}: duplicate header.")
             for name in fields:
                 if name not in header:
-                    raise ValueError(f"{location}, line {line}, column {name!r}: missing required column.")
+                    raise ValueError(
+                        f"{location}, line {line}, column {name!r}: missing required column. "
+                        f"Expected columns: {', '.join(fields)}."
+                    )
             positions = [position for position, name in enumerate(header) if name in fields + optional_fields]
             unnamed_positions = [position for position, name in enumerate(header) if not name]
             continue
@@ -158,7 +161,9 @@ def read_csv_fields(
         rows.append([row[position] for position in positions])
         lines.append(line)
     if header is None:
-        raise ValueError(f"{location}, line 1, column {fields[0]!r}: missing CSV header.")
+        raise ValueError(
+            f"{location}, line 1, column {fields[0]!r}: missing CSV header. Expected columns: {', '.join(fields)}."
+        )
 
     frame = pd.DataFrame(rows, columns=[header[position] for position in positions], dtype="string")
     # Pandas copies attrs during column operations. Keep the line numbers in an array-backed index.
@@ -193,6 +198,11 @@ def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
+COMMON_DATE_HINT = (
+    "Use YYYY-MM-DD, YYYY/MM/DD or US MM/DD/YYYY (month/day/year). Convert day-first dates to YYYY-MM-DD."
+)
+
+
 def _calendar_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
     text = values.str.strip()
     dates = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
@@ -210,7 +220,7 @@ def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series
     dates = _calendar_dates(values, common_dates=common_dates)
     invalid = dates.dt.dayofweek.ne(0)
     if common_dates:
-        hint = "Use a Monday in YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY format."
+        hint = f"Use a Monday. {COMMON_DATE_HINT}"
     else:
         hint = "Use a Monday in YYYY-MM-DD format."
         invalid |= ~values.str.strip().str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")

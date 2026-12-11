@@ -112,6 +112,29 @@ def test_prepare_bad_exports_report_original_file_line_and_column(exports, tmp_p
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("index", "before", "day_first", "message"),
+    [
+        pytest.param(1, "12/7/2026", "07/12/2026", r"stock\.csv\), line 3, column 'asof': Use a Monday",
+                     id="monday-stock"),
+        pytest.param(2, "12/9/2026", "15/12/2026", r"open-pos\.csv\), line 2, column 'expecteddate':",
+                     id="unparseable-eta"),
+        pytest.param(2, "12/9/2026", "09/12/2026",
+                     r"open-pos\.csv\), line 2, column 'expecteddate': Reconcile.*ETA was read as 2026-09-12",
+                     id="overdue-eta"),
+    ],
+)
+def test_prepare_explains_day_first_dates(exports, tmp_path, index, before, day_first, message):
+    source = exports[index]
+    source.write_text(source.read_text(encoding="utf-8-sig").replace(before, day_first), encoding="utf-8-sig")
+    output = tmp_path / "prepared"
+    with pytest.raises(ValueError, match=message) as error:
+        prepare_weekly_inputs(*exports, output)
+    assert "US MM/DD/YYYY" in str(error.value)
+    assert "Convert day-first dates to YYYY-MM-DD." in str(error.value)
+    assert not output.exists()
+
+
 def test_prepare_can_refresh_and_keeps_previous_files_when_replacement_fails(exports, tmp_path, monkeypatch):
     output = tmp_path / "prepared"
     prepare_weekly_inputs(*exports, output)

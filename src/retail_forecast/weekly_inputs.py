@@ -9,7 +9,15 @@ from tempfile import TemporaryDirectory
 from filelock import SoftFileLock
 import pandas as pd
 
-from .data import MAX_ON_HAND_UNITS, _calendar_dates, _monday_dates, _unit_counts, _validate_csv_column, read_csv_fields
+from .data import (
+    COMMON_DATE_HINT,
+    MAX_ON_HAND_UNITS,
+    _calendar_dates,
+    _monday_dates,
+    _unit_counts,
+    _validate_csv_column,
+    read_csv_fields,
+)
 
 
 KEYS = ["storecode", "itemno"]
@@ -133,11 +141,20 @@ def _read_availability(path, sold, sales):
 def _read_receipts(path, sold, stock, review):
     source = _read_export(path, ("expecteddate", "openea"), "Open PO ledger", extra_keys=("ponumber", "vendorcode"))
     counts = _export_counts(source["openea"])
-    dates = _calendar_dates(source["expecteddate"], common_dates=True)
-    _validate_csv_column(source["expecteddate"], dates.isna(), "Use YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY for the ETA.")
+    eta = source["expecteddate"]
+    dates = _calendar_dates(eta, common_dates=True)
+    _validate_csv_column(eta, dates.isna(), COMMON_DATE_HINT)
     open_lines = counts.gt(0)
-    _validate_csv_column(source["expecteddate"], open_lines & dates.lt(pd.Timestamp(review)),
-                         f"Reconcile open receipts already due before {review} with Monday opening stock.")
+    overdue = open_lines & dates.lt(pd.Timestamp(review))
+    if overdue.any():
+        first_overdue = overdue.idxmax()
+        hint = (
+            f"Reconcile open receipts already due before {review} with Monday opening stock. "
+            f"The ETA was read as {dates.loc[first_overdue].date()}."
+        )
+        if "/" in eta.loc[first_overdue]:
+            hint = f"{hint} {COMMON_DATE_HINT}"
+        _validate_csv_column(eta, overdue, hint)
     keys = pd.MultiIndex.from_frame(source[KEYS])
     skus = sold.reindex(keys)
     with_stock = skus.isin(stock["sku"]).to_numpy()
