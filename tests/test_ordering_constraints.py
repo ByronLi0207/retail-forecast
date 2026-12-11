@@ -94,7 +94,7 @@ def test_live_run_rejects_supplier_sku_that_lost_leading_zeros(tmp_path, monkeyp
     ]
     main(arguments)
     queue = output / "order_ready.csv"
-    assert next(csv.DictReader(queue.read_text().splitlines()))["order_ready_quantity"] == "384"
+    assert next(csv.DictReader(queue.read_text(encoding="utf-8-sig").splitlines()))["order_ready_quantity"] == "192"
     published = queue.resolve()
     capsys.readouterr()
 

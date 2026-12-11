@@ -147,7 +147,7 @@ def test_overflowing_replay_cost_stops_publication(tmp_path, capsys):
             "run", "--weekly-sales", str(examples / "weekly_sales.csv"),
             "--inventory", str(examples / "inventory.csv"), "--inbound", str(examples / "inbound.csv"),
             "--receipts-complete-as-of", "2024-12-30", "--output", str(output),
-            "--planning-method", "buffered-mean", "--service-quantile", "0.50", "--holding-cost", "1e305",
+            "--planning-method", "buffered-mean", "--service-quantile", "0.50", "--holding-cost", "1e308",
         ])
     assert error.value.code == 1
     assert "Use smaller --holding-cost or --shortage-cost rates" in capsys.readouterr().err

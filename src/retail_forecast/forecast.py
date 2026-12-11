@@ -126,11 +126,13 @@ def _seasonal(demand, recent_mean, origin, horizon):
     return values.sum(axis=0)
 
 
-def _calibration_pool(errors, in_segment):
+def _calibration_pool(errors, in_segment, in_demand_class):
     group = errors[:, in_segment].ravel()
     if len(group) >= MIN_SEGMENT_RESIDUALS:
         return np.sort(group), "segment"
-    return np.sort(errors.ravel()), "global"
+    if in_demand_class.all():
+        return np.sort(errors.ravel()), "global"
+    return np.sort(errors[:, in_demand_class].ravel()), "demand_class"
 
 
 def _interval(point, width, errors):
@@ -157,7 +159,11 @@ def _forecast_rows(
         name: (protection_actual[start:] - estimates[:-1]) / protection_scales[start:-1]
         for name, estimates in protection_points.items()
     }
-    groups = [segments == name for name in SEGMENTS if (segments == name).any()]
+    intermittent = segments == "intermittent"
+    groups = [
+        (segments == name, intermittent if name == "intermittent" else ~intermittent)
+        for name in SEGMENTS if (segments == name).any()
+    ]
     frames = []
 
     for origin in range(first_test, end + 1):
@@ -196,9 +202,9 @@ def _forecast_rows(
                     values[_policy_column(level)] = np.full(len(skus), np.nan)
                 if origin < end:
                     values["protection_actual"] = protection_actual[origin]
-            for in_segment in groups:
+            for in_segment, in_demand_class in groups:
                 errors, source = _calibration_pool(
-                    weekly_errors[history_start:position, :, model_index], in_segment
+                    weekly_errors[history_start:position, :, model_index], in_segment, in_demand_class,
                 )
                 values["lower"][in_segment], values["upper"][in_segment] = _interval(
                     point[in_segment], scales[origin, in_segment], errors
@@ -207,7 +213,7 @@ def _forecast_rows(
                 values["calibration_pool"][in_segment] = source
                 if protection is None:
                     continue
-                errors, source = _calibration_pool(settled_errors, in_segment)
+                errors, source = _calibration_pool(settled_errors, in_segment, in_demand_class)
                 values["protection_calibration_n"][in_segment] = len(errors)
                 values["protection_calibration_pool"][in_segment] = source
                 for level in policy_quantiles:
@@ -300,7 +306,8 @@ def run_forecast(
     whose complete actuals become eligible only once the full horizon has passed.
     Protection calibration weeks count distinct settled origins in that dense panel pool.
     SKU lead times override the default lead time and add one week for review.
-    Each protection horizon uses residuals from the full panel at that horizon.
+    Each protection horizon pools residuals across SKUs with similar sales frequency
+    at that horizon, even when their own lead times differ.
     Reported coverage is empirical because panel errors may be serially and
     cross-sectionally dependent.
 

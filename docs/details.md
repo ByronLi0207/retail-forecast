@@ -12,7 +12,7 @@ In the public demo, open SKU 21212, then try 200 on hand and 100 eligible inboun
 
 ### Reproduce the dated pilot
 
-Build the [sample purchase plan](../README.md#build-a-sample-purchase-plan) and check `build-pilot/scenario_queue.csv`. The synthetic inputs produce a 361-unit suggestion for PANTRY-LG on 2024-12-30 and an empty live approval queue. The runbook covers [receipt attestation](runbook.md#supply-inventory-and-availability-inputs) and [serving the same snapshot](runbook.md#serve-the-buying-snapshot).
+Build the [sample purchase plan](../README.md#build-a-sample-purchase-plan) and check `build-pilot/scenario_queue.csv`. The synthetic inputs produce a 185-unit suggestion for PANTRY-LG on 2024-12-30 and an empty live approval queue. The runbook covers [receipt attestation](runbook.md#supply-inventory-and-availability-inputs) and [serving the same snapshot](runbook.md#serve-the-buying-snapshot).
 
 ## Results from the public data run
 

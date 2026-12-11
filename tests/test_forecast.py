@@ -67,11 +67,11 @@ def test_cumulative_errors_only_enter_pool_after_full_horizon_is_observed():
     assert rows.loc["A", "protection_actual"] == 97
     assert rows.loc["B", "protection_actual"] == 14
     assert rows.loc["C", "protection_actual"] == 11
-    # Ten calibration origins, three SKUs and two open origins at this cutoff.
-    assert (rows["protection_calibration_n"] == 24).all()
+    # Two of the ten origins are still open. A and B share regular sales errors, C uses its own.
+    assert rows["protection_calibration_n"].to_dict() == {"A": 16, "B": 16, "C": 8}
     assert (rows["protection_calibration_weeks"] == 8).all()
-    assert rows["protection_calibration_pool"].eq("global").all()
-    assert rows["calibration_n"].eq(30).all()
+    assert rows["protection_calibration_pool"].eq("demand_class").all()
+    assert rows["calibration_n"].to_dict() == {"A": 20, "B": 20, "C": 10}
     assert operational.groupby("week")["protection_actual"].count().tolist() == [3, 3, 0, 0]
 
 
@@ -88,7 +88,7 @@ def test_mixed_leads_score_each_sku_on_its_own_settled_horizon():
     assert first["protection_point"].to_dict() == {"A": 100.5, "B": 4.5, "C": 5.5}
     assert first["protection_actual"].to_dict() == {"A": 97, "B": 7, "C": 0}
     assert first["protection_calibration_weeks"].to_dict() == {"A": 8, "B": 10, "C": 9}
-    assert first["protection_calibration_n"].to_dict() == {"A": 24, "B": 30, "C": 27}
+    assert first["protection_calibration_n"].to_dict() == {"A": 16, "B": 20, "C": 9}
     assert benchmark.groupby("week")["protection_actual"].count().tolist() == [3, 3, 2, 1]
     assert result.diagnostics["protection_weeks_by_sku"] == {"A": 3, "B": 1, "C": 2}
     assert "protection_weeks" not in result.diagnostics
@@ -148,8 +148,8 @@ def test_trailing_mean_benchmarks_four_prior_weeks_and_remains_outside_model_sel
     benchmark = result.backtest.query("model == 'trailing_mean' and sku == 'B'").iloc[0]
     assert benchmark.point == 4.5
     assert benchmark.protection_point == 13.5
-    assert benchmark.protection_calibration_n == 24
-    assert benchmark.protection_calibration_pool == "global"
+    assert benchmark.protection_calibration_n == 16
+    assert benchmark.protection_calibration_pool == "demand_class"
     assert benchmark.protection_q85 > benchmark.protection_q50
     assert len(result.current.query("model == 'trailing_mean'")) == 3
     scores = result.metrics.query("model == 'trailing_mean'")

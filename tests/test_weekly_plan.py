@@ -45,7 +45,12 @@ def test_weekly_store_exports_keep_the_wednesday_delivery_in_the_live_plan(tmp_p
         "--shortage-cost", "1.50", "--output", str(build),
     ]
     main(run)
-    assert capsys.readouterr().out.startswith("Live run for the week of 2026-12-07.\n15 orders ready for approval")
+    run_output = capsys.readouterr().out
+    assert run_output.startswith("Live run for the week of 2026-12-07.\n15 orders ready for approval")
+    assert (
+        f"5 SKUs may run short before a receipt arrives. See {build / 'purchase_plan.csv'} for receipt risk."
+        in run_output.splitlines()
+    )
 
     # Every historical week for this item sold 20 EA. A Wednesday arrival leaves
     # two days of demand against 2 EA on hand. The constant history has no buffer.
@@ -68,7 +73,10 @@ def test_weekly_store_exports_keep_the_wednesday_delivery_in_the_live_plan(tmp_p
             "--output", str(output),
         ])
         message = capsys.readouterr().out.splitlines()
-        assert message[0].startswith("18 store-item rows. 66 EA due this week.")
+        assert message[0] == (
+            "18 store-item rows. 66 EA due this week. "
+            "Projected shortages during the protection window affect 16 of those rows."
+        )
         assert message[1] == f"Wrote {output}."
     rows = read_rows(csv_path)
     assert len(rows) == 18
@@ -156,7 +164,10 @@ def test_weekly_csv_keeps_its_columns_without_open_receipts_or_gaps(tmp_path, ca
     ]
     csv_path, markdown = tmp_path / "weekly-plan.csv", tmp_path / "weekly-plan.md"
     main([*export, "--output", str(csv_path)])
-    assert capsys.readouterr().out.splitlines()[0] == "18 store-item rows. 0 EA due this week. 0 projected gaps to review."
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "18 store-item rows. 0 EA due this week. "
+        "Projected shortages during the protection window affect 0 of those rows."
+    )
     with csv_path.open(encoding="utf-8-sig", newline="") as stream:
         header, *rows = csv.reader(stream)
     assert header == [

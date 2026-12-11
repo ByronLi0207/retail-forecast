@@ -162,8 +162,8 @@ def main(argv=None):
             count, open_units, gaps = write_weekly_plan(arguments.snapshot, arguments.item_master, arguments.output)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.exit(1, f"Weekly plan export failed: {exc}\n")
-        label = "gap" if gaps == 1 else "gaps"
-        print(f"{count} store-item rows. {open_units} EA due this week. {gaps} projected {label} to review.")
+        print(f"{count} store-item rows. {open_units} EA due this week. "
+              f"Projected shortages during the protection window affect {gaps} of those rows.")
         print(f"Wrote {arguments.output}.")
         if arguments.output.suffix.lower() == ".csv":
             print(f"Wrote {batch_note_path(arguments.output)}.")

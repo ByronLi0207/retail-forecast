@@ -75,7 +75,10 @@ For each candidate, calculate each available earlier out-of-sample absolute
 weekly forecast error and divide it by the associated SKU's trailing 13-week
 mean, floored at one unit. At a new origin, pool these normalized errors from
 the most recent calibration-length window of completed origins within the demand
-segment. Use the all-SKU pool if the segment has fewer than 20 values.
+segment. If a segment has fewer than 20 values, pool errors by sales frequency.
+High-volume and long-tail SKUs share a regular-sales pool. Intermittent SKUs use
+only intermittent errors. The fallback is labeled `demand_class` for a mixed
+catalog and `global` if the catalog consists entirely of SKUs in that class.
 The nominal 90% interval uses the sorted score at rank
 `ceil(0.90 * (n + 1))` times the current SKU scale, added to and subtracted from the
 point forecast with a lower bound of zero. If that rank exceeds the pool size,
@@ -89,7 +92,7 @@ For replenishment, the target is the **sum** of sales over `lead_weeks + 1` week
 The selected method supplies a cumulative point forecast. Exponential smoothing
 projects its level over the horizon, seasonal naive sums the aligned historical
 weeks, and the booster can fit the cumulative target directly with eligible
-historical labels. Signed cumulative residuals use the same segment pooling
+historical labels. Signed cumulative residuals use the same pooling rules
 and rescale by horizon times the recent weekly mean (floored at one).
 An origin contributes a residual only once the **last** week in its cumulative
 window has finished. Each policy takes the empirical residual quantile at

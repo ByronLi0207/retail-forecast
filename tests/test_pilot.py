@@ -16,6 +16,57 @@ from retail_forecast.pipeline import RunSettings, _receipt_timing, run_pipeline
 RISK_COLUMNS = ("first_shortage_week", "next_receipt_week", "shortage_units", "receipt_risk")
 
 
+@pytest.fixture
+def sample_buffered_plan(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+
+    def build(name, lead_weeks=1, sales=None):
+        output = tmp_path / name
+        snapshot = run_pipeline(
+            output, tmp_path / "cache",
+            RunSettings(lead_weeks=lead_weeks, planning_policy="buffered_baseline", service_quantile=0.90),
+            weekly_sales_path=sales or examples / "weekly_sales.csv",
+            inventory_path=examples / "inventory.csv", inbound_path=examples / "inbound.csv",
+            receipts_complete_as_of=date(2024, 12, 30),
+        )
+        return next(item for item in snapshot["skus"] if item["sku"] == "PANTRY-LG")
+
+    return build
+
+
+def test_sample_regular_sku_ignores_intermittent_errors(tmp_path, sample_buffered_plan):
+    example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
+    regular_sales = tmp_path / "regular-sales.csv"
+    with example.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        with regular_sales.open("w", encoding="utf-8", newline="") as destination:
+            writer = csv.DictWriter(destination, fieldnames=reader.fieldnames)
+            writer.writeheader()
+            writer.writerows(row for row in reader if row["sku"] != "STORAGE-B")
+
+    full_plan = sample_buffered_plan("full")
+    regular_plan = sample_buffered_plan("regular", sales=regular_sales)
+    assert full_plan["calibration_pool"] == full_plan["protection_calibration_pool"] == "demand_class"
+    for column in ("point", "lower", "upper", "protection_q90"):
+        assert full_plan[column] == pytest.approx(regular_plan[column])
+    assert full_plan["lower"] > 0
+    assert full_plan["target_stock"] == regular_plan["target_stock"]
+    assert full_plan["order_quantity"] == full_plan["target_stock"] - 12 - 5
+
+
+def test_sample_extra_lead_week_counts_sales_and_a_later_receipt(sample_buffered_plan):
+    short = sample_buffered_plan("one-week", lead_weeks=1)
+    long = sample_buffered_plan("two-weeks", lead_weeks=2)
+
+    # The added week of demand is roughly one week's observed sales (75 to 105 units).
+    stock_increase = long["target_stock"] - short["target_stock"]
+    assert 75 <= stock_increase <= 105
+    assert (short["on_order"], long["on_order"]) == (5, 95)
+    assert short["later_receipts"] == [{"due_week": "2025-01-13", "units": 90}]
+    assert long["later_receipts"] == []
+    assert long["order_quantity"] - short["order_quantity"] == stock_increase - 90
+
+
 def test_weekly_csv_replays_and_publishes_without_public_archive(tmp_path, monkeypatch):
     example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
     inactive = tmp_path / "weekly.csv"
@@ -392,7 +443,8 @@ def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatc
     assert all("coverage" not in line for line in summary)
     first = json.loads((output / "snapshot.json").read_text())
     pantry = next(row for row in first["skus"] if row["sku"] == "PANTRY-LG")
-    assert pantry["order_quantity"] == 366 and pantry["order_ready_quantity"] is None
+    assert pantry["order_quantity"] == pantry["target_stock"] - 12
+    assert pantry["order_ready_quantity"] is None
     assert pantry["hold_reasons"] == ["unreconciled_receipts"]
     assert all("unreconciled_receipts" in row["hold_reasons"] for row in first["skus"])
     assert first["summary"]["unreconciled_receipt_count"] == 1
@@ -414,7 +466,8 @@ def test_live_receipt_typo_holds_the_queue_until_reconciled(tmp_path, monkeypatc
     next_run = run_pipeline(output, tmp_path / "cache", settings, **{**options, "weekly_sales_path": sales})
     assert next_run["summary"]["unreconciled_receipt_count"] == 0
     order = next(csv.DictReader((output / "order_ready.csv").open()))
-    assert order["order_ready_quantity"] == "361"
+    assert order["sku"] == "PANTRY-LG"
+    assert int(order["order_ready_quantity"]) == pantry["order_quantity"] - 5
     assert order["run_id"] == next_run["summary"]["run_id"] != first["summary"]["run_id"]
     assert (output / "current").resolve().name == f'run-{order["run_id"]}'
 
