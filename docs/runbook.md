@@ -32,7 +32,7 @@ The four-SKU example is synthetic. For a private pilot, [prepare a sales CSV](#f
 
 The pilot reads the CSV without contacting UCI. After it finishes, [review the plan and cohort exclusions](#read-the-output-files).
 
-For an example with public transactions, see the [coffee vending case](case-coffee.md#run-the-forecast).
+For an example with public transactions, see the [coffee vending case](case-coffee.md#run-the-forecast). For public weekly fuel demand from a government source, see the [US fuel case](case-fuel.md#run-the-forecast).
 
 ## Build a snapshot
 
