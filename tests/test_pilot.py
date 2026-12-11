@@ -2,7 +2,9 @@ from pathlib import Path
 from datetime import UTC, date, datetime, timedelta
 import csv
 import hashlib
+import io
 import json
+import sys
 
 from fastapi.testclient import TestClient
 import pytest
@@ -144,6 +146,49 @@ def test_sales_only_cli_explains_stock_hold_and_points_to_forecasts(tmp_path, ca
         f"See {output / 'forecasts.csv'} for unit forecasts."
     ) in messages
     assert (output / "forecasts.csv").is_file()
+
+
+@pytest.mark.parametrize(("encoding", "display_name"), [
+    ("cp1252", "build-caf\u00e9-\\u7cae"),
+    ("utf-8", "build-caf\u00e9-\u7cae"),
+])
+def test_run_reports_published_artifacts_in_the_console_encoding(tmp_path, monkeypatch, encoding, display_name):
+    sales = tmp_path / "sales.csv"
+    first_saturday = date(2024, 1, 6)
+    rows = [
+        f"00712,{first_saturday + timedelta(weeks=week):%Y/%m/%d},42\n"
+        for week in range(24)
+    ]
+    sales.write_text("Item Number,Week Ending,Qty Sold\n" + "".join(rows), encoding="utf-8")
+    output = tmp_path / "build-caf\u00e9-\u7cae"
+
+    with io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors="strict", write_through=True) as stdout:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stdout)
+            main([
+                "run", "--weekly-sales", str(sales), "--week-anchor", "sat", "--output", str(output),
+                "--calibration-weeks", "4", "--test-weeks", "4",
+            ])
+        messages = stdout.buffer.getvalue().decode(encoding)
+
+    assert (output / "buyer_plan.csv").is_file()
+    assert f"{Path(display_name) / 'buyer_plan.csv'}." in messages
+
+
+def test_run_reports_input_error_in_a_legacy_console_encoding(tmp_path, monkeypatch):
+    sales = tmp_path / "sales-caf\u00e9-\u7cae.csv"
+    sales.write_text("Item Number,Week Ending,Qty Sold\n00712,2024/01/06,unknown\n", encoding="utf-8")
+    output = tmp_path / "build"
+
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", write_through=True) as stderr:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as exit_info:
+            patch.setattr(sys, "stderr", stderr)
+            main(["run", "--weekly-sales", str(sales), "--week-anchor", "sat", "--output", str(output)])
+        message = stderr.buffer.getvalue().decode("cp1252")
+
+    assert exit_info.value.code == 1
+    assert "Forecast run failed: Weekly sales CSV (sales-caf\u00e9-\\u7cae.csv), line 2, column " in message
+    assert "Use nonnegative whole units" in message
 
 
 @pytest.mark.parametrize(("anchor", "weekday", "has_canonical"), [("sun", 6, False), ("fri", 4, True)])

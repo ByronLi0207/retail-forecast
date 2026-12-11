@@ -8,7 +8,7 @@ from retail_forecast.data import (
     FIELDS, clean_invoice_lines, prepare_data, read_availability, read_csv_fields, read_inbound, read_weekly_sales,
     read_workbook,
 )
-from retail_forecast.pipeline import read_inventory
+from retail_forecast.pipeline import RunSettings, read_inventory, run_pipeline
 
 
 def sales_line(date, invoice="123456", sku="11111", units=6, price=2, description="Canvas bag"):
@@ -191,6 +191,121 @@ def test_weekly_sales_reads_warehouse_export_without_retaining_extra_columns(tmp
         {"sku": "SKU-A", "week": pd.Timestamp("2024-01-08"), "units": 0},
     ]
     assert sales.attrs["sha256"] == sha256(content).hexdigest()
+
+
+def test_weekly_sales_matches_aliases_with_export_spacing(tmp_path):
+    path = tmp_path / "spaced-export.csv"
+    path.write_bytes(
+        '" iTeM  nO ","Week\u00a0Ending","Quantity  Sold",Location\r\n'
+        '00042,03/09/2025,"1,250","Qu\u00e9bec, West"\r\n'.encode("utf-8-sig")
+    )
+
+    sales = read_weekly_sales(path, common_dates=True, week_anchor="sun")
+
+    assert sales.to_dict("records") == [{"sku": "00042", "week": pd.Timestamp("2025-03-03"), "units": 1250}]
+    assert sales.attrs["source_columns"] == {"sku": "iTeM  nO", "week": "Week\u00a0Ending", "units": "Quantity  Sold"}
+
+
+def test_weekly_sales_names_both_conflicting_aliases(tmp_path):
+    path = tmp_path / "alias-conflict.csv"
+    path.write_text("Item #,Week Start,Qty Sold,Quantity Sold\n00042,2025-03-03,1250,99\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"line 1, column 4 \('Quantity Sold'\):.*column 3 \('Qty Sold'\).*Keep only one.*'units'"):
+        read_weekly_sales(path)
+
+
+@pytest.mark.parametrize("count", ['"1,25"', ""])
+def test_weekly_sales_count_error_uses_the_export_header(tmp_path, count):
+    path = tmp_path / "counts.csv"
+    path.write_bytes(
+        ('Item Number,Week Start,Quantity Sold,Location\r\n\r\n'
+         '00042,2025-03-03,12,"North\r\ndock"\r\n'
+         f'00042,2025-03-10,{count},North\r\n').encode("utf-8-sig")
+    )
+
+    with pytest.raises(ValueError, match=r"line 5, column 'Quantity Sold':.*whole units.*Fill in blank counts"):
+        read_weekly_sales(path)
+
+
+@pytest.mark.parametrize(("rows", "line", "hint"), [
+    ("00042,2025/3/9,12\n00042,2025/3/23,13\n", 3, "Add a row for every SKU with that Sunday label"),
+    ("00042,2025/3/9,12\n00999,2025/3/9,2\n00999,2025/3/16,13\n", 2, "Add that row with the Sunday label"),
+])
+def test_weekly_sales_gap_reports_the_missing_export_date(tmp_path, rows, line, hint):
+    path = tmp_path / "missing-sunday.csv"
+    path.write_text(f"ItemNo,Week Ending,NetSalesEA\n{rows}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=rf"line {line}, column 'Week Ending':.*2025-03-16.*{hint}"):
+        read_weekly_sales(path, common_dates=True, week_anchor="sun")
+
+
+def test_weekly_sales_duplicate_normalized_week_suggests_a_single_total(tmp_path):
+    path = tmp_path / "duplicate-week.csv"
+    path.write_text(
+        "Item No,Week Ending,Qty Sold,Location\n00042,2025/3/9,12,West\n00042,03/09/2025,20,East\n", encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match=r"line 3, column 'Week Ending':.*duplicate.*Keep one row per SKU.*Sunday"):
+        read_weekly_sales(path, common_dates=True, week_anchor="sun")
+
+
+def test_weekly_sales_header_only_error_locates_the_header(tmp_path):
+    path = tmp_path / "empty-export.csv"
+    path.write_bytes(b"\r\nItem #,Week Ending,Qty Sold\r\n\r\n")
+
+    with pytest.raises(ValueError, match=r"empty-export\.csv\), line 2, column 'Item #': Add.*data row"):
+        read_weekly_sales(path)
+
+
+def test_weekly_sales_anchor_cannot_underflow_the_monday_date(tmp_path):
+    path = tmp_path / "early-sunday.csv"
+    path.write_text("Item #,Week Ending,Qty Sold\n00042,09/26/1677,12\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"line 2, column 'Week Ending':.*too early.*Check the year"):
+        read_weekly_sales(path, common_dates=True, week_anchor="sun")
+
+
+def test_weekly_sales_reports_the_supported_calendar_range(tmp_path):
+    path = tmp_path / "invalid-calendar-date.csv"
+    path.write_text("Item #,Week Ending,Qty Sold\n00042,2262-04-06,12\n00042,2262-04-13,12\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"line 3, column 'Week Ending':.*1677-09-22 through 2262-04-11.*Check the year"):
+        read_weekly_sales(path, common_dates=True, week_anchor="sun")
+
+
+def test_weekly_sales_reserves_date_range_for_the_forecast(tmp_path):
+    path = tmp_path / "late-thursday.csv"
+    labels = pd.date_range(end="2262-04-10", periods=24, freq="W-THU")
+    path.write_text("Item #,Week Ending,Qty Sold\n" + "".join(f"00042,{label.date()},12\n" for label in labels), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"line 25, column 'Week Ending':.*Thursday no later than 2262-04-03.*Check the year"):
+        run_pipeline(
+            tmp_path / "build", tmp_path / "cache", RunSettings(calibration_weeks=4, test_weeks=4),
+            weekly_sales_path=path, week_anchor="thu",
+        )
+
+
+@pytest.mark.parametrize("mixed_leads", [False, True])
+def test_weekly_sales_protection_can_end_after_the_last_representable_timestamp(tmp_path, mixed_leads):
+    sales = tmp_path / "sales.csv"
+    stock = tmp_path / "stock.csv"
+    inbound = tmp_path / "receipts.csv"
+    leads = tmp_path / "leads.csv"
+    labels = pd.date_range(end="2262-04-06", periods=24, freq="W-SUN")
+    sales.write_text("Item #,Week Ending,Qty Sold\n" + "".join(f"00042,{label.date()},12\n" for label in labels), encoding="utf-8")
+    stock.write_text("sku,as_of,on_hand\n00042,2262-04-07,3\n", encoding="utf-8")
+    inbound.write_text("sku,expected_date,units\n00042,2262-04-08,5\n", encoding="utf-8")
+    leads.write_text("sku,lead_weeks\n00042,1\n", encoding="utf-8")
+
+    result = run_pipeline(
+        tmp_path / "build", tmp_path / "cache", RunSettings(calibration_weeks=4, test_weeks=4),
+        weekly_sales_path=sales, week_anchor="sun", inventory_path=stock, inbound_path=inbound,
+        sku_lead_times_path=leads if mixed_leads else None,
+    )
+
+    assert result["summary"]["forecast_week"] == "2262-04-07"
+    assert result["skus"][0]["qualifying_receipts"] == [{"due_week": "2262-04-08", "units": 5}]
+    assert result["skus"][0]["on_order"] == 5
 
 
 def test_required_units_error_keeps_physical_line_after_multiline_extra_field(tmp_path):

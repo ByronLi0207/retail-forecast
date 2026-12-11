@@ -139,11 +139,23 @@ def read_csv_fields(
             header_line = line
             header = [header_key(name) for name in row]
             if header_aliases:
-                fallback_aliases = {name: target for name, target in header_aliases.items() if target not in header}
-                header = [fallback_aliases.get(name, name) for name in header]
+                exact_headers = set(header)
+                for position, name in enumerate(header):
+                    target = header_aliases.get(" ".join(name.split()))
+                    if target is not None and target not in exact_headers:
+                        header[position] = target
+            seen = {}
             for position, name in enumerate(header):
-                if name and name in header[:position]:
+                if name and name in seen:
+                    if header_aliases and name not in exact_headers:
+                        first = seen[name]
+                        raise ValueError(
+                            f"{location}, line {line}, column {position + 1} ({row[position].strip()!r}): "
+                            f"Both this header and column {first + 1} ({row[first].strip()!r}) map to {name!r}. "
+                            f"Keep only one alias or add a single {name!r} header."
+                        )
                     raise ValueError(f"{location}, line {line}, column {name!r}: duplicate header.")
+                seen[name] = position
             missing = [name for key, name in required.items() if key not in header]
             if missing:
                 raise ValueError(
@@ -202,7 +214,11 @@ def _validate_csv_column(values: pd.Series, invalid: pd.Series, problem: str) ->
         if context is None:
             raise ValueError(f"{values.name}: {problem}")
         location, lines = context
-        raise ValueError(f"{location}, line {lines[invalid.idxmax()]}, column {values.name!r}: {problem}")
+        column = values.name
+        source_column = values.attrs.get("source_columns", {}).get(column)
+        if source_column and source_column.lower() != column:
+            column = source_column
+        raise ValueError(f"{location}, line {lines[invalid.idxmax()]}, column {column!r}: {problem}")
 
 
 def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
@@ -241,11 +257,22 @@ def _monday_dates(values: pd.Series, *, common_dates: bool = False, week_anchor:
     invalid = dates.dt.dayofweek.ne(weekday)
     if common_dates:
         hint = f"Use a {day}. {COMMON_DATE_HINT}"
+        if invalid.any() and pd.isna(dates.at[invalid.idxmax()]):
+            earliest = pd.Timestamp.min.ceil("D").date()
+            latest = pd.Timestamp.max.floor("D").date()
+            hint += f" Supported calendar dates run from {earliest} through {latest}. Check the year in the source export."
     else:
         hint = f"Use a {day} in YYYY-MM-DD format."
         invalid |= ~values.str.strip().str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
     _validate_csv_column(values, invalid, hint)
-    return dates - pd.Timedelta(days=weekday)
+    if weekday:
+        offset = pd.Timedelta(days=weekday)
+        _validate_csv_column(
+            values, dates.lt(pd.Timestamp.min.ceil("D") + offset),
+            "This date is too early to map to a supported Monday. Check the year in the source export.",
+        )
+        dates = dates - offset
+    return dates
 
 
 def _unit_counts(values: pd.Series) -> pd.Series:
@@ -357,7 +384,9 @@ def read_sku_lead_times(path: Path) -> pd.DataFrame:
     return frame
 
 
-def read_weekly_sales(path: Path, *, common_dates: bool = False, week_anchor: str = "mon") -> pd.DataFrame:
+def read_weekly_sales(
+    path: Path, *, common_dates: bool = False, week_anchor: str = "mon", require_forecast_week: bool = False,
+) -> pd.DataFrame:
     """Read a complete Monday-starting SKU panel, with explicit zero-sale weeks."""
     frame = read_csv_fields(
         path, ("sku", "week", "units"), "Weekly sales",
@@ -368,13 +397,32 @@ def read_weekly_sales(path: Path, *, common_dates: bool = False, week_anchor: st
         },
     )
     if frame.empty:
-        raise ValueError("Weekly sales CSV needs at least one data record.")
+        location, _ = frame.attrs["_csv_context"]
+        line = frame.attrs["_csv_header_line"]
+        sku_column = frame.attrs["source_columns"]["sku"]
+        raise ValueError(
+            f"{location}, line {line}, column {sku_column!r}: Add weekly sales data rows below this header."
+        )
     sales = frame.assign(
         week=_monday_dates(frame["week"], common_dates=common_dates, week_anchor=week_anchor),
         units=_unit_counts(frame["units"]),
     )
+    weekday = WEEK_ANCHORS.index(week_anchor)
+    day = WEEKDAYS[weekday]
+    offset = pd.Timedelta(days=weekday)
+    if require_forecast_week:
+        latest_week = pd.Timestamp.max.floor("D") - pd.Timedelta(weeks=1)
+        latest_week -= pd.Timedelta(days=latest_week.dayofweek)
+        latest_label = (latest_week + offset).date()
+        _validate_csv_column(
+            sales["week"], sales["week"].gt(latest_week),
+            f"Use a {day} no later than {latest_label} so the forecast review week is in range. "
+            "Check the year in the source export.",
+        )
     _validate_csv_column(
-        sales["week"], sales.duplicated(["sku", "week"]), "Weekly sales CSV contains a duplicate SKU and week.",
+        sales["week"], sales.duplicated(["sku", "week"]),
+        f"Weekly sales CSV contains a duplicate SKU and week. Keep one row per SKU and {day} label. "
+        "Combine sales totals if the rows represent separate locations.",
     )
     weeks = pd.DatetimeIndex(sales["week"].unique()).sort_values()
     missing_weeks = pd.date_range(weeks[0], weeks[-1], freq="W-MON").difference(weeks)
@@ -383,7 +431,8 @@ def read_weekly_sales(path: Path, *, common_dates: bool = False, week_anchor: st
         next_week = weeks[weeks.searchsorted(missing_week)]
         _validate_csv_column(
             sales["week"], sales["week"].eq(next_week),
-            f"Week {missing_week.date()} is missing before this date. Add a row for every SKU that Monday.",
+            f"Week {(missing_week + offset).date()} is missing before this date. "
+            f"Add a row for every SKU with that {day} label.",
         )
     if len(sales) != len(weeks) * sales["sku"].nunique():
         week_counts = sales.groupby("sku", sort=False)["week"].size()
@@ -392,7 +441,8 @@ def read_weekly_sales(path: Path, *, common_dates: bool = False, week_anchor: st
         missing_week = weeks.difference(sales.loc[same_sku, "week"])[0]
         _validate_csv_column(
             sales["week"], same_sku,
-            f"SKU {sku} is missing week {missing_week.date()}. Add that row. Enter 0 only if there were no sales.",
+            f"SKU {sku} is missing week {(missing_week + offset).date()}. Add that row with the {day} label. "
+            "Enter 0 only if there were no sales.",
         )
     return _finish_csv(sales)
 

@@ -112,7 +112,7 @@ def _resolve_lead_times(lead_times, prepared, settings):
 
 def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receipts_complete_as_of, protection_ends=None):
     origin = prepared.panel["week"].max() + pd.Timedelta(weeks=1)
-    close = origin + pd.Timedelta(weeks=lead_weeks + 1) if protection_ends is None else None
+    close = (origin.date() + timedelta(weeks=lead_weeks + 1)).isoformat() if protection_ends is None else None
     receipts_source = "unverified"
     if receipts_complete_as_of is not None:
         if receipts_complete_as_of != origin.date():
@@ -125,7 +125,7 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
             receipts_source = "provided"
     audit = {
         "inventory_as_of": None,
-        "protection_end_exclusive": close.date().isoformat() if close is not None else None,
+        "protection_end_exclusive": close,
         "inventory_rows": 0,
         "inbound_rows": 0,
         "eligible_inbound_units": 0,
@@ -173,10 +173,9 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
         no_stock = sorted(set(inbound["sku"]) - set(stock["sku"]))
         if no_stock:
             raise ValueError(f"Inbound requires dated inventory for these SKUs: {', '.join(no_stock[:10])}.")
-        cutoff = (
-            pd.to_datetime(inbound["sku"].map(protection_ends)) if protection_ends is not None else close
-        )
-        qualifies = inbound[column].lt(cutoff)
+        # Both values are ISO calendar dates. A protection end can extend past the timestamp range.
+        cutoff = inbound["sku"].map(protection_ends) if protection_ends is not None else close
+        qualifies = inbound[column].dt.strftime("%Y-%m-%d").lt(cutoff)
         eligible = inbound.loc[qualifies].groupby("sku", observed=True)["units"].sum()
         if column == "expected_date":
             over_limit = eligible.index[eligible.gt(MAX_INBOUND_UNITS)]
@@ -535,7 +534,7 @@ def run_pipeline(
     }
     if weekly_sales_path is not None:
         anchor = "mon" if week_anchor is None else week_anchor
-        weekly = read_weekly_sales(weekly_sales_path, common_dates=True, week_anchor=anchor)
+        weekly = read_weekly_sales(weekly_sales_path, common_dates=True, week_anchor=anchor, require_forecast_week=True)
         sales_input = {"columns": weekly.attrs["source_columns"], "week_anchor": anchor}
         recent_availability = _recent_availability(weekly, live_availability)
         prepared = prepare_weekly_sales(weekly, **options)
