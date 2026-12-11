@@ -62,7 +62,37 @@ Default settings need 48 complete weeks, with at least 16 for initial training, 
 
 A modeled SKU needs a sale in the first eight training weeks and at least six training weeks with sales. The default cap is 80 SKUs per demand segment. Set `--skus-per-segment` to change it.
 
-Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complete sales week. Use that date for inventory `as_of` and `--receipts-complete-as-of`. Inbound `due_week` must be a later Monday. For `expected_date`, use one row per SKU and actual arrival date. Monday receipts still open at the stock count can use that Monday's date. Reconcile earlier receipts before running the plan.
+Use `YYYY-MM-DD` for stock and receipt dates. The review date is the Monday after the last complete sales week. Use that date for inventory `as_of` and `--receipts-complete-as-of`. Inbound `due_week` must be a later Monday. For `expected_date`, use one row per SKU and actual arrival date. Monday receipts still open at the stock count can use that Monday's date. Reconcile earlier receipts before running the plan.
+
+Weekly sales accept `YYYY-MM-DD`, `YYYY/MM/DD` and US `M/D/YYYY`, with `sku,week,units` taking precedence over supported aliases such as `Item #,Week Ending,Qty Sold`. Use `--week-anchor sun` for Sunday exports or another weekday from `mon` through `sun` (default `mon`) to map the declared weekday to the Monday of the same week and see which columns `run` used.
+
+```sh
+export_csv="$(mktemp)"
+uv run --locked python - "$export_csv" <<'PY'
+import sys
+import pandas as pd
+
+sales = pd.read_csv("examples/weekly_sales.csv", parse_dates=["week"])
+sales["week"] = (sales["week"] + pd.Timedelta(days=6)).dt.strftime("%m/%d/%Y")
+sales.to_csv(sys.argv[1], header=["Item #", "Week Ending", "Qty Sold"], index=False)
+PY
+uv run --locked retail-forecast run --weekly-sales "$export_csv" --week-anchor sun \
+  --inventory examples/inventory.csv --inbound examples/inbound.csv \
+  --receipts-complete-as-of 2024-12-30 --output build-week-ending
+head -n 2 build-week-ending/buyer_plan.csv
+```
+
+```text
+Historical run for the week of 2024-12-30.
+Weekly sales used 'Item #' for sku, 'Week Ending' for week, and 'Qty Sold' for units (sun labels mapped to Monday).
+1 test order to review in build-week-ending/scenario_queue.csv.
+3 SKUs need a check. See build-week-ending/purchase_plan.csv for hold reasons.
+1 SKU may run short before a receipt arrives. See build-week-ending/purchase_plan.csv for receipt risk.
+Review the buyer plan in build-week-ending/buyer_plan.csv.
+Open build-week-ending/index.html for the dashboard.
+sku,on_hand,on_order,forecast,target_stock,order_qty,status,reason
+PANTRY-LG,12,5,82.46084068,164,147,Historical scenario,Stock and due receipts are below target. Stock may run short before the next receipt.
+```
 
 ## Prepare a weekly buying batch
 
@@ -161,7 +191,7 @@ Both runs start with 12 units on hand. The longer lead adds 90 units to the targ
 
 Use `--holding-cost` for the cost in GBP to carry one unit of leftover stock for a week. Use `--shortage-cost` for the cost in GBP per unit of unmet sales.
 
-`--service-quantile` sets the ordering target. `--planning-method buffered-mean` estimates sales over the protection window using the average weekly sales from the last four weeks. It adjusts that estimate using past forecast errors. The default, `forecast`, uses the model whose weekly forecasts came closest to earlier sales overall. Every run tests the plain four-week average and all six ordering targets for both methods.
+`--service-quantile` sets the ordering target. `--planning-method buffered-mean` estimates sales over the protection window using the average weekly sales from the last four weeks. It adjusts that estimate using past forecast errors. The default, `forecast`, keeps the calibration winner for the current plan unless another model has a strictly lower all-SKU holdout WAPE. The historical replay compares the calibration winner and buffered mean at all six ordering targets, alongside the plain four-week average.
 
 In `run_audit.json`, find the cheapest tested setting for each scenario under `replenishment.cost_sensitivity`. The scenarios change shortage costs, charge one more week for leftover stock, or change how much stock you start with.
 
@@ -205,6 +235,7 @@ Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishme
 | File in the output directory | What to check |
 | --- | --- |
 | `index.html` | Open the offline dashboard for forecasts, order suggestions and policy comparisons. Download a CSV of the saved order plan from **SKU planning**. |
+| `buyer_plan.csv` | Review one row per modeled SKU with stock on hand, receipts counted within the protection window, the next-week forecast, target stock, suggested order, status and a plain-language reason. Orders on hold are indicative. |
 | `purchase_plan.csv` | Check target stock, suggested quantities, hold reasons and projected shortages, even for SKUs with zero units to order. |
 | `order_ready.csv` | See eligible positive live orders with the run ID and UTC expiration. Generate a fresh CSV from the active run with `export-approval` before ordering. |
 | `scenario_queue.csv` | See eligible positive quantities for historical or synthetic exercises. |
@@ -212,7 +243,7 @@ Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishme
 | `cohort_exclusions.csv` | Check why each SKU was skipped, such as too few sales weeks, confirmed unavailability or the segment cap. |
 | `policy_frontier.csv` | Compare the plain four-week mean and six buffered quantiles for each method. `pareto` marks a policy when improving one measure among the tested alternatives requires worsening another. |
 | `metrics.csv` | Compare MASE, WAPE and realized interval coverage by model and segment. A blank metric indicates an undefined denominator. |
-| `forecasts.csv` | Inspect the next-week point forecast and 90% interval for each model. The selected model's protection quantiles cover lead time plus one review week. |
+| `forecasts.csv` | Inspect the next-week point forecast and 90% interval for each model. Protection quantiles cover lead time plus one review week. |
 | `backtest.parquet` | Check rolling test predictions against observed sales and identify the cases used to compute coverage. |
 | `weekly_sales.parquet` | Trace the cleaned SKU-by-week sales panel. |
 | `run_audit.json` | Check which input files the run used, screening counts, evaluation settings, forecast selection and calibration diagnostics. |

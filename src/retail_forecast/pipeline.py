@@ -1,5 +1,6 @@
 """Build the reproducible analysis, planning snapshot, and buyer deliverables."""
 
+from csv import DictWriter
 from dataclasses import dataclass
 from datetime import date, timedelta
 import json
@@ -26,7 +27,7 @@ from .data import (
 from .forecast import NOMINAL_COVERAGE, run_forecast
 from .inventory import PLANNING_POLICIES, SERVICE_QUANTILES, run_inventory
 from .lead_time_plan import write_lead_time_plan
-from .publish import REPORT_FILENAME, publish_run
+from .publish import BUYER_PLAN_CSV, REPORT_FILENAME, publish_run
 from .source import SOURCE_SHA256, SOURCE_URL, extract_workbook, get_archive
 
 
@@ -46,6 +47,26 @@ class RunSettings:
 
 REVIEW_ZERO_WEEKS = 8
 STOCK_EXCLUSION_COLUMNS = ["sku", "source", "week", "reason", "units"]
+BUYER_COLUMNS = ("sku", "on_hand", "on_order", "forecast", "target_stock", "order_qty", "status", "reason")
+BUYER_STATUSES = {
+    "hold": "On hold",
+    "no_order": "No order needed",
+    "scenario_ready": "Historical scenario",
+    "ready_for_approval": "Ready for approval",
+}
+BUYER_HOLDS = {
+    "assumed_stock": "Stock count was assumed.",
+    "unverified_snapshot": "Check the stock snapshot.",
+    "unverified_receipts": "Verify open receipts.",
+    "unreconciled_receipts": "Reconcile receipts for unmatched items.",
+    "unverified_availability": "Verify recent availability.",
+    "activity_review": "Confirm item activity and availability.",
+    "thin_calibration": "Too little history to validate the stock target.",
+}
+BUYER_RECEIPT_RISKS = {
+    "shortage_before_receipt": "Stock may run short before the next receipt.",
+    "shortage_no_receipt": "Stock may run short with no receipt due in time.",
+}
 
 
 def _validate_settings(settings: RunSettings) -> None:
@@ -361,6 +382,31 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def _write_buyer_plan(path: Path, skus: list[dict]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = DictWriter(stream, fieldnames=BUYER_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        for item in skus:
+            reasons = [BUYER_HOLDS[reason] for reason in item["hold_reasons"]]
+            if not reasons:
+                reasons.append(
+                    "Stock and due receipts are below target." if item["order_quantity"]
+                    else "Stock and due receipts meet target."
+                )
+            if risk := item["receipt_risk"]:
+                reasons.append(BUYER_RECEIPT_RISKS[risk])
+            writer.writerow({
+                "sku": item["sku"],
+                "on_hand": item["on_hand"],
+                "on_order": item["on_order"],
+                "forecast": f"{item['point']:.10g}",
+                "target_stock": item["target_stock"],
+                "order_qty": item["order_quantity"],
+                "status": BUYER_STATUSES[item["order_status"]],
+                "reason": " ".join(reasons),
+            })
+
+
 def _make_payload(prepared, forecast, inventory, plan, stock_audit, run_mode, timing, *, custom_sales: bool) -> dict:
     settings = inventory.settings
     summary = {
@@ -428,6 +474,7 @@ def run_pipeline(
     inventory_path: Optional[Path] = None,
     availability_path: Optional[Path] = None,
     weekly_sales_path: Optional[Path] = None,
+    week_anchor: Optional[str] = None,
     inbound_path: Optional[Path] = None,
     no_open_receipts: bool = False,
     receipts_complete_as_of: Optional[date] = None,
@@ -441,6 +488,8 @@ def run_pipeline(
     _validate_settings(settings)
     if settings.run_mode == "live" and weekly_sales_path is None:
         raise ValueError("Live mode requires current retailer weekly sales with --weekly-sales.")
+    if week_anchor is not None and weekly_sales_path is None:
+        raise ValueError("--week-anchor requires --weekly-sales.")
     mixed_leads = sku_lead_times_path is not None
     if mixed_leads and (weekly_sales_path is None or inventory_path is None):
         raise ValueError("--sku-lead-times requires --weekly-sales and dated stock with --inventory.")
@@ -477,6 +526,7 @@ def run_pipeline(
     }
     recent_availability = {}
     lead_weeks_by_sku = protection_ends = None
+    sales_input = None
     options = {
         "calibration_weeks": settings.calibration_weeks,
         "test_weeks": settings.test_weeks,
@@ -484,7 +534,9 @@ def run_pipeline(
         "availability": availability,
     }
     if weekly_sales_path is not None:
-        weekly = read_weekly_sales(weekly_sales_path, common_dates=common_dates)
+        anchor = "mon" if week_anchor is None else week_anchor
+        weekly = read_weekly_sales(weekly_sales_path, common_dates=True, week_anchor=anchor)
+        sales_input = {"columns": weekly.attrs["source_columns"], "week_anchor": anchor}
         recent_availability = _recent_availability(weekly, live_availability)
         prepared = prepare_weekly_sales(weekly, **options)
         source = {"dataset_url": None}
@@ -543,6 +595,7 @@ def run_pipeline(
                 test_weeks=settings.test_weeks,
                 lead_weeks=settings.lead_weeks,
                 lead_weeks_by_sku=lead_weeks_by_sku,
+                use_holdout_winner=settings.planning_policy == "forecast",
             )
             inventory = run_inventory(
                 prepared.panel, forecast,
@@ -603,6 +656,10 @@ def run_pipeline(
                     "scenario_queue_rows": len(scenario),
                 },
             }
+            if sales_input is not None:
+                audit["weekly_sales_input"] = sales_input
+                if week_anchor is not None or any(field != name.lower() for field, name in sales_input["columns"].items()):
+                    payload["summary"]["weekly_sales_input"] = sales_input
             if constraints is not None:
                 audit["ordering_constraints"] = {
                     "adjusted_skus": int(plan["order_quantity"].ne(plan["raw_order_quantity"]).sum()),
@@ -629,6 +686,7 @@ def run_pipeline(
             plan.assign(**{column: plan[column].map(json.dumps) for column in json_columns}).to_csv(
                 stage / "purchase_plan.csv", index=False,
             )
+            _write_buyer_plan(stage / BUYER_PLAN_CSV, payload["skus"])
             ready.to_csv(stage / "order_ready.csv", columns=APPROVAL_COLUMNS, index=False)
             scenario.to_csv(stage / "scenario_queue.csv", columns=SCENARIO_COLUMNS, index=False)
             unmatched.to_csv(stage / "stock_exclusions.csv", index=False)

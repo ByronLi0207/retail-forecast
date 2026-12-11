@@ -139,7 +139,8 @@ def read_csv_fields(
             header_line = line
             header = [header_key(name) for name in row]
             if header_aliases:
-                header = [header_aliases.get(name, name) for name in header]
+                fallback_aliases = {name: target for name, target in header_aliases.items() if target not in header}
+                header = [fallback_aliases.get(name, name) for name in header]
             for position, name in enumerate(header):
                 if name and name in header[:position]:
                     raise ValueError(f"{location}, line {line}, column {name!r}: duplicate header.")
@@ -151,6 +152,8 @@ def read_csv_fields(
                 )
             positions = [position for position, name in enumerate(header) if name in required or name in optional_fields]
             unnamed_positions = [position for position, name in enumerate(header) if not name]
+            if header_aliases:
+                source_columns = {header[position]: row[position].strip() for position in positions}
             continue
         if len(row) != len(header):
             column = repr(header[len(row)]) if len(row) < len(header) else len(header) + 1
@@ -179,6 +182,8 @@ def read_csv_fields(
         sha256=sha256(content).hexdigest(), _csv_context=(location, pd.Index(lines, dtype="int64")),
         _csv_header_line=header_line,
     )
+    if header_aliases:
+        frame.attrs["source_columns"] = source_columns
     if "sku" in frame:
         codes = frame["sku"].str.strip()
         _validate_csv_column(
@@ -209,6 +214,8 @@ def _finish_csv(frame: pd.DataFrame) -> pd.DataFrame:
 COMMON_DATE_HINT = (
     "Use YYYY-MM-DD, YYYY/MM/DD or US MM/DD/YYYY (month/day/year). Convert day-first dates to YYYY-MM-DD."
 )
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+WEEK_ANCHORS = tuple(day[:3].lower() for day in WEEKDAYS)
 
 
 def _calendar_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
@@ -224,16 +231,21 @@ def _calendar_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Seri
     return dates
 
 
-def _monday_dates(values: pd.Series, *, common_dates: bool = False) -> pd.Series:
+def _monday_dates(values: pd.Series, *, common_dates: bool = False, week_anchor: str = "mon") -> pd.Series:
+    """Validate weekday labels and return Mondays in the same calendar weeks."""
+    if week_anchor not in WEEK_ANCHORS:
+        raise ValueError(f"Choose a sales week anchor from {', '.join(WEEK_ANCHORS)}.")
+    weekday = WEEK_ANCHORS.index(week_anchor)
+    day = WEEKDAYS[weekday]
     dates = _calendar_dates(values, common_dates=common_dates)
-    invalid = dates.dt.dayofweek.ne(0)
+    invalid = dates.dt.dayofweek.ne(weekday)
     if common_dates:
-        hint = f"Use a Monday. {COMMON_DATE_HINT}"
+        hint = f"Use a {day}. {COMMON_DATE_HINT}"
     else:
-        hint = "Use a Monday in YYYY-MM-DD format."
+        hint = f"Use a {day} in YYYY-MM-DD format."
         invalid |= ~values.str.strip().str.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
     _validate_csv_column(values, invalid, hint)
-    return dates
+    return dates - pd.Timedelta(days=weekday)
 
 
 def _unit_counts(values: pd.Series) -> pd.Series:
@@ -345,12 +357,22 @@ def read_sku_lead_times(path: Path) -> pd.DataFrame:
     return frame
 
 
-def read_weekly_sales(path: Path, *, common_dates: bool = False) -> pd.DataFrame:
+def read_weekly_sales(path: Path, *, common_dates: bool = False, week_anchor: str = "mon") -> pd.DataFrame:
     """Read a complete Monday-starting SKU panel, with explicit zero-sale weeks."""
-    frame = read_csv_fields(path, ("sku", "week", "units"), "Weekly sales")
+    frame = read_csv_fields(
+        path, ("sku", "week", "units"), "Weekly sales",
+        header_aliases={
+            "item #": "sku", "item no": "sku", "itemno": "sku", "item number": "sku",
+            "week ending": "week", "week start": "week", "weekstart": "week",
+            "qty sold": "units", "quantity sold": "units", "netsalesea": "units",
+        },
+    )
     if frame.empty:
         raise ValueError("Weekly sales CSV needs at least one data record.")
-    sales = frame.assign(week=_monday_dates(frame["week"], common_dates=common_dates), units=_unit_counts(frame["units"]))
+    sales = frame.assign(
+        week=_monday_dates(frame["week"], common_dates=common_dates, week_anchor=week_anchor),
+        units=_unit_counts(frame["units"]),
+    )
     _validate_csv_column(
         sales["week"], sales.duplicated(["sku", "week"]), "Weekly sales CSV contains a duplicate SKU and week.",
     )

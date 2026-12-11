@@ -28,6 +28,7 @@ class ForecastResult:
     metrics: pd.DataFrame
     model: str
     diagnostics: dict
+    planning_model: str | None = None
 
 
 def _weekly_panel(panel):
@@ -151,7 +152,7 @@ def _policy_column(level):
 
 def _forecast_rows(
     start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
-    protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
+    protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon, current_only_model,
 ):
     weekly_errors = np.abs(actual[start:, :, None] - points[:-1]) / scales[start:-1, :, None]
     end = len(actual)
@@ -174,7 +175,7 @@ def _forecast_rows(
         protection_start = max(0, protection_stop - calibration_weeks)
         for model_index, name in enumerate(MODELS):
             point = points[position, :, model_index]
-            protection = protection_points.get(name)
+            protection = None if name == current_only_model and origin < end else protection_points.get(name)
             settled_errors = (
                 cumulative_errors[name][protection_start:protection_stop]
                 if protection is not None else None
@@ -295,12 +296,14 @@ def run_forecast(
     lead_weeks: int = 1,
     lead_weeks_by_sku: dict[str, int] | None = None,
     policy_quantiles: tuple[float, ...] = DEFAULT_POLICY_QUANTILES,
+    use_holdout_winner: bool = False,
 ) -> ForecastResult:
     """Fit expanding rolling origins, calibrate on settled residuals and score the test period.
 
     A row dated Monday is issued before that week's demand is known. WAPE selects the
-    operational model from the three candidates using calibration weeks only. The trailing
-    four-week mean is a benchmark outside model selection. MASE uses a fixed per-SKU
+    replay model from the three candidates using calibration weeks only. With
+    use_holdout_winner, the current plan can use any model with strictly lower
+    holdout WAPE, including the trailing four-week benchmark. MASE uses a fixed per-SKU
     one-week naive scale from the initial training window. A zero scale is undefined.
 
     Intervals scale absolute out-of-sample errors by each SKU's recent sales
@@ -366,28 +369,40 @@ def run_forecast(
         totals = np.abs(known[:, :, None] - candidate_points).sum(axis=(0, 1))
         winner_index = int(totals.argmin())
         winner = CANDIDATE_MODELS[winner_index]
+        planning_index = winner_index
+        holdout = actual[first_test:]
+        if use_holdout_winner and holdout.sum() > 0:
+            # All models share the WAPE denominator, so total absolute error ranks them.
+            holdout_points = points[calibration_weeks:-1]
+            holdout_errors = np.abs(holdout[:, :, None] - holdout_points).sum(axis=(0, 1))
+            best = int(holdout_errors.argmin())
+            if holdout_errors[best] < holdout_errors[winner_index]:
+                planning_index = best
+        planning_model = MODELS[planning_index]
+        current_only_model = planning_model if planning_model not in (winner, TRAILING_MEAN_MODEL) else None
+        protection_models = [winner_index]
+        if current_only_model is not None:
+            protection_models.append(planning_index)
         for horizon in horizons:
             protection_actual = pd.DataFrame(actual[::-1]).rolling(horizon).sum().to_numpy()[::-1]
-            if horizon == 1:
-                protection = points[:, :, winner_index].copy()
-            elif winner_index == 0:
-                protection = np.stack([
-                    _seasonal(actual, recent_mean, origin, horizon) for origin in origins
-                ])
-            elif winner_index == 1:
-                protection = horizon * ses[start:]
-            else:
-                protection = np.stack([
-                    _boost(design, protection_actual, origin, horizon) for origin in origins
-                ])
-
-            protection_points = {
-                winner: protection,
-                TRAILING_MEAN_MODEL: horizon * recent_mean[start:],
-            }
+            protection_points = {TRAILING_MEAN_MODEL: horizon * recent_mean[start:]}
+            for model_index in protection_models:
+                if horizon == 1:
+                    protection = points[:, :, model_index]
+                elif model_index == 0:
+                    protection = np.stack([
+                        _seasonal(actual, recent_mean, origin, horizon) for origin in origins
+                    ])
+                elif model_index == 1:
+                    protection = horizon * ses[start:]
+                else:
+                    protection = np.stack([
+                        _boost(design, protection_actual, origin, horizon) for origin in origins
+                    ])
+                protection_points[MODELS[model_index]] = protection
             backtest, current = _forecast_rows(
                 start, first_test, dates, skus, segments, actual, points, scales, mase_scale,
-                protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon,
+                protection_points, protection_actual, policy_quantiles, calibration_weeks, horizon, current_only_model,
             )
             if len(horizons) > 1:
                 # Keep the cohort for calibration and report only each SKU's own horizon.
@@ -434,4 +449,4 @@ def run_forecast(
             backtest, TRAILING_MEAN_MODEL, policy_quantiles
         ),
     }
-    return ForecastResult(backtest, current, _metric_rows(backtest), winner, diagnostics)
+    return ForecastResult(backtest, current, _metric_rows(backtest), winner, diagnostics, planning_model)

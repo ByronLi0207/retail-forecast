@@ -174,6 +174,7 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
     cheapest = min(policies, key=lambda row: row["total_cost"])
     forecast90 = next(row for row in policies if row["policy"] == "forecast" and row["quantile"] == 0.90)
     planning_model = summary.get("planning_model") or summary["model"]
+    switched_model = planning_policy == "forecast" and planning_model != summary["model"]
     comparison_model = summary["model"] if planning_model == "trailing_mean" else "trailing_mean"
     benchmark = next(
         (row for row in metrics if row["model"] == comparison_model and row["segment"] == "all"),
@@ -200,7 +201,8 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         cohort = f"{summary['training_skus']:,} of {summary['clean_skus']:,} cleaned SKUs"
     _header(pdf, 1, "Replenishment results", f"{cohort}  |  Retrospective replay  |  {dates}", source)
     demo = public_source and summary.get("run_mode") == "historical" and chosen is forecast and quantile == 0.85
-    configured_label = f"{_policy_name(chosen).upper()} / {'DEMO DEFAULT' if demo else 'CONFIGURED'}"
+    label = "CALIBRATION REPLAY" if switched_model else ("DEMO DEFAULT" if demo else "CONFIGURED")
+    configured_label = f"{_policy_name(chosen).upper()} / {label}"
     decisions = (
         (configured_label, chosen),
         (_policy_name(comparator).upper(), comparator),
@@ -226,11 +228,14 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         f" The simulated unmet sales rate difference is {_delta((rates[0] - rates[1]) * 100, ' pp')}."
         if None not in rates else ""
     )
+    plan_note = (
+        f"The current {protection_label} plan uses {MODEL_NAMES.get(planning_model, planning_model)} after the WAPE comparison."
+        if switched_model else f"{_policy_name(chosen)} is configured for the {protection_label} purchase plan."
+    )
     _paragraph(
         pdf,
         570,
-        f"At matched Q{100 * quantile:g}, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} "
-        f"{_policy_name(chosen)} is configured for the {protection_label} purchase plan.",
+        f"At matched Q{100 * quantile:g}, forecast minus buffered cost is {_delta(delta, decimals=0)} GBP.{change} {plan_note}",
     )
 
     _line(pdf, LEFT, 518, "Matched policy replay", 12, bold=True)
@@ -312,9 +317,10 @@ def write_report(path: Path, payload: dict, audit: dict) -> None:
         None,
     )
     if policy_coverage:
+        target = "replayed" if switched_model else "configured"
         _paragraph(
             pdf, 433,
-            f"The configured {protection_label} {_policy_name(chosen)} target covered "
+            f"The {target} {protection_label} {_policy_name(chosen)} target covered "
             f"{_pct(policy_coverage['coverage'])} of {policy_coverage['n']:,} settled held-out outcomes. "
             "This diagnostic measures cumulative sales relative to the target.",
         )

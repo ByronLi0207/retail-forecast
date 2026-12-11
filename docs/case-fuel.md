@@ -27,7 +27,7 @@ PY
 
 ```sh
 uv run --locked retail-forecast run --weekly-sales examples/fuel-weekly.csv --output build-fuel --details
-awk -F, 'NR==1 || ($1=="GASOLINE" && $4=="gradient_boosting")' build-fuel/forecasts.csv | cut -d, -f1-2,4-7
+awk -F, 'NR==1 || ($1=="GASOLINE" && $4=="trailing_mean")' build-fuel/forecasts.csv | cut -d, -f1-2,4-7
 awk -F, 'NR==1 || $2=="all"' build-fuel/metrics.csv | cut -d, -f1-5
 ```
 
@@ -35,13 +35,14 @@ awk -F, 'NR==1 || $2=="all"' build-fuel/metrics.csv | cut -d, -f1-5
 Historical run for the week of 2026-12-07.
 0 test orders to review in build-fuel/scenario_queue.csv.
 6 SKUs are on hold because no stock counts were supplied. See build-fuel/forecasts.csv for unit forecasts.
+Review the buyer plan in build-fuel/buyer_plan.csv.
 Open build-fuel/index.html for the dashboard.
 Modeled 6 SKUs. Rolling test from 2026-08-17 to 2026-11-30.
 Observed coverage of the nominal 90% weekly interval for gradient_boosting was 86.5%.
-The purchase plan uses gradient_boosting at the 85% ordering quantile.
+The purchase plan uses trailing_mean at the 85% ordering quantile.
 See build-fuel/run_audit.json for input checks and run settings.
 sku,week,model,point,lower,upper
-GASOLINE,2026-12-07,gradient_boosting,8673.39344,8308.937802,9037.849079
+GASOLINE,2026-12-07,trailing_mean,8679.5,8285.123624,9073.876376
 model,segment,n,observed_units,wape
 seasonal_naive,all,96,332504,0.07855845343
 exponential_smoothing,all,96,332504,0.06259871153
@@ -51,8 +52,8 @@ trailing_mean,all,96,332504,0.06051806896
 
 ## How to read it
 
-Read `point` as thousand barrels per day. For gasoline the forecast is about 8,670, with a 90% interval of roughly 8,310 to 9,040.
-Coverage pools all six fuels over 16 test weeks, 96 forecasts in all. The tool picked gradient boosting on earlier weeks. On the test weeks, the plain four-week average had the lowest WAPE, 6.1% against 6.4%. We recomputed the four-week average WAPE in R from the CSV alone and got the same 0.06051807 over 332,504 units.
+Read `point` as thousand barrels per day. For gasoline the forecast is about 8,680, with a 90% interval of roughly 8,285 to 9,074.
+The coverage line pools 96 forecasts from the calibration winner, gradient boosting. The purchase plan uses the four-week average, which had the lowest test WAPE at 6.1% against 6.4% for gradient boosting. We recomputed the four-week average WAPE in R from the CSV alone and got the same 0.06051807 over 332,504 units.
 
 ## What it cannot answer
 

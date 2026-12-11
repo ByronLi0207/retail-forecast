@@ -594,7 +594,9 @@ if (skus.length) {
 const period = `Weeks starting ${date(summary.test_start)} through ${date(summary.test_end)}.`;
 if (policies.length) {
   $("policies").hidden = false;
-  write("policy-period", period);
+  const switchedModel = summary.planning_policy === "forecast" && summary.planning_model && summary.planning_model !== summary.model;
+  const replayModel = switchedModel ? ` The forecast replay uses ${name(summary.model, modelNames)}.` : "";
+  write("policy-period", period + replayModel);
   const leadTime = summary.sku_lead_times ? "Lead times vary by SKU" : `Lead time ${format(summary.lead_weeks)} wk`;
   write("policy-assumptions", `${leadTime}, review every ${format(summary.review_weeks)} wk. Holding ${format(summary.holding_cost, costRate)}/unit-week, shortage ${format(summary.shortage_cost, costRate)}/lost unit.`);
   renderPolicies();

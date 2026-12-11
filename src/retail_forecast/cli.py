@@ -36,6 +36,8 @@ def main(argv=None):
     run.add_argument("--business-timezone", help="IANA timezone for live review, for example Europe/London.")
     run.add_argument("--planning-method", choices=("forecast", "buffered-mean"))
     run.add_argument("--weekly-sales", type=Path, help="Retailer CSV with sku,week,units columns and a complete weekly grid.")
+    run.add_argument("--week-anchor", metavar="DAY",
+                     help="Weekday used to label weekly sales, from mon through sun. Defaults to mon.")
     run.add_argument("--availability", type=Path, help="CSV of verified unavailable SKU-weeks (sku,week).")
     run.add_argument("--live-availability", type=Path, help="Weekly live availability evidence CSV (sku,week,status).")
     run.add_argument("--activity-dispositions", type=Path,
@@ -181,7 +183,7 @@ def main(argv=None):
     elif arguments.business_timezone is not None:
         run.error("--business-timezone requires --live.")
     from .pipeline import RunSettings, run_pipeline
-    from .publish import LEAD_TIME_PLAN_CSV, REPORT_FILENAME
+    from .publish import BUYER_PLAN_CSV, LEAD_TIME_PLAN_CSV, REPORT_FILENAME
 
     defaults = RunSettings()
     settings = RunSettings(
@@ -202,6 +204,7 @@ def main(argv=None):
             inventory_path=arguments.inventory,
             availability_path=arguments.availability,
             weekly_sales_path=arguments.weekly_sales,
+            week_anchor=arguments.week_anchor,
             inbound_path=arguments.inbound,
             no_open_receipts=arguments.no_open_receipts,
             receipts_complete_as_of=arguments.receipts_complete_as_of,
@@ -220,6 +223,11 @@ def main(argv=None):
     eligible = sum((sku[quantity_field] or 0) > 0 for sku in payload["skus"])
     order = "order" if eligible == 1 else "orders"
     print(f"{summary['run_mode'].title()} run for the week of {summary['forecast_week']}.")
+    if sales_input := summary.get("weekly_sales_input"):
+        columns = sales_input["columns"]
+        print(f"Weekly sales used {columns['sku']!r} for sku, {columns['week']!r} for week, "
+              f"and {columns['units']!r} for units "
+              f"({sales_input['week_anchor']} labels mapped to Monday).")
     if warning := summary.get("ordering_constraints_warning"):
         print(f"{warning} See {output / 'run_audit.json'} for unmatched supplier SKUs.")
     if live:
@@ -254,6 +262,7 @@ def main(argv=None):
         print(f"{excluded} {label} left out. See {output / 'cohort_exclusions.csv'}.")
     if arguments.sku_lead_times is not None:
         print(f"Review per-SKU lead times, shortages and quantities in {output / LEAD_TIME_PLAN_CSV}.")
+    print(f"Review the buyer plan in {output / BUYER_PLAN_CSV}.")
     print(f"Open {output / 'index.html'} for the dashboard.")
     if arguments.pdf:
         print(f"Open {output / REPORT_FILENAME} for the PDF summary.")

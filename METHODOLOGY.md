@@ -59,14 +59,14 @@ weeks earlier with a trailing-four-week mean for insufficient seasonal history.
 Simple exponential smoothing uses a fixed smoothing weight of 0.30. The pooled
 histogram gradient booster estimates a nonnegative Poisson mean from recent
 lags, rolling summaries, and cyclical calendar position. The candidate with
-lowest weekly calibration WAPE is used for orders and the API by default.
-If calibration has zero observed sales, mean absolute error determines
-the ranking. The held-out
-weeks are used for evaluation, with each observed week subsequently available
-to later origins. The trailing-four-week mean is scored on the same observations
-as a separate benchmark. Its WAPE and MAE are also evaluated in the same
-calibration window. The three-model selector stays fixed, and operators can
-configure the calibrated trailing mean as the plan's forecast instead.
+lowest weekly calibration WAPE supplies the forecast policy in the historical
+replay. If calibration has zero observed sales, mean absolute error determines
+the ranking. The held-out weeks are scored at rolling origins, with each
+observed week subsequently available to later origins. The trailing-four-week
+mean is scored on the same calibration and holdout observations. The default
+purchase plan switches to the lowest all-SKU holdout WAPE when it strictly
+beats the calibration winner. This is a retrospective selection score for
+the current plan. An explicit buffered-mean plan uses the trailing four-week mean.
 See the [rolling-origin and forecast accuracy methods in
 Forecasting: Principles and Practice](https://otexts.com/fpp3/toolbox.html)
 and the [scikit-learn estimator reference](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.HistGradientBoostingRegressor.html).

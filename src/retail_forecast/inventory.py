@@ -313,7 +313,9 @@ def run_inventory(
 
     replay = forecast.backtest.loc[forecast.backtest["model"].eq(forecast.model)]
     buffered = forecast.backtest.loc[forecast.backtest["model"].eq(TRAILING_MEAN_MODEL)]
-    planning_model = forecast.model if planning_policy == "forecast" else TRAILING_MEAN_MODEL
+    planning_model = TRAILING_MEAN_MODEL
+    if planning_policy == "forecast":
+        planning_model = getattr(forecast, "planning_model", None) or forecast.model
     current = forecast.current.loc[forecast.current["model"].eq(planning_model)]
     if replay.empty or current["week"].nunique() != 1:
         raise ValueError("The selected forecast needs historical rows and the planning model needs one current origin")

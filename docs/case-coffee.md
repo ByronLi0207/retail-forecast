@@ -32,7 +32,7 @@ The README command writes to `build/`. This example uses `--output build-coffee`
 
 ```sh
 uv run --locked retail-forecast run --weekly-sales examples/coffee-weekly.csv --output build-coffee --details
-awk -F, 'NR==1 || ($1=="AMERICANO" && $4=="gradient_boosting")' build-coffee/forecasts.csv | cut -d, -f1-2,4-7
+awk -F, 'NR==1 || ($1=="AMERICANO" && $4=="trailing_mean")' build-coffee/forecasts.csv | cut -d, -f1-2,4-7
 awk -F, 'NR==1 || ($2=="all" && ($1=="gradient_boosting" || $1=="trailing_mean"))' build-coffee/metrics.csv | cut -d, -f1-5
 ```
 
@@ -40,19 +40,19 @@ awk -F, 'NR==1 || ($2=="all" && ($1=="gradient_boosting" || $1=="trailing_mean")
 Historical run for the week of 2025-03-24.
 0 test orders to review in build-coffee/scenario_queue.csv.
 8 SKUs are on hold because no stock counts were supplied. See build-coffee/forecasts.csv for unit forecasts.
+Review the buyer plan in build-coffee/buyer_plan.csv.
 Open build-coffee/index.html for the dashboard.
 Modeled 8 SKUs. Rolling test from 2024-12-02 to 2025-03-17.
 Observed coverage of the nominal 90% weekly interval for gradient_boosting was 88.3%.
-The purchase plan uses gradient_boosting at the 85% ordering quantile.
+The purchase plan uses trailing_mean at the 85% ordering quantile.
 See build-coffee/run_audit.json for input checks and run settings.
 sku,week,model,point,lower,upper
-AMERICANO,2025-03-24,gradient_boosting,23.0498209,0,52.05079102
+AMERICANO,2025-03-24,trailing_mean,31.75,4.672414839,58.82758516
 model,segment,n,observed_units,wape
 gradient_boosting,all,128,1188,0.3872950951
 trailing_mean,all,128,1188,0.3648989899
 ```
 
-Read `point` as the forecast in drinks. The Americano interval is wide. Coverage pools all drinks and test weeks.
-The tool compared models against sales from earlier weeks to pick one. On the later test weeks, the four-week average had a lower WAPE.
+Read `point` as the forecast in drinks. The coverage line reports gradient boosting, which won the earlier calibration comparison. The purchase plan uses the four-week average because it had the lowest WAPE across the later test weeks.
 WAPE is total absolute error divided by total drinks sold.
 The data give no stock counts, receipts, recipes or machine uptime. They cannot establish how many drinks were lost to stockouts or how much to buy.

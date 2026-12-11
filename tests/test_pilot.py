@@ -146,6 +146,50 @@ def test_sales_only_cli_explains_stock_hold_and_points_to_forecasts(tmp_path, ca
     assert (output / "forecasts.csv").is_file()
 
 
+@pytest.mark.parametrize(("anchor", "weekday", "has_canonical"), [("sun", 6, False), ("fri", 4, True)])
+def test_run_normalizes_anchored_sales_export_with_exact_header_priority(tmp_path, capsys, anchor, weekday, has_canonical):
+    sales = tmp_path / "sales.csv"
+    stock = tmp_path / "stock.csv"
+    inbound = tmp_path / "inbound.csv"
+    output = tmp_path / "build"
+    first_monday = date(2024, 1, 1)
+    review = first_monday + timedelta(weeks=28)
+    sku = "00123"
+    aliases = ("Item #", "Week Ending", "Qty Sold")
+    canonical = ("sku", "week", "units")
+    selected = canonical if has_canonical else aliases
+
+    with sales.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow((*aliases, "Warehouse", *(canonical if has_canonical else ())))
+        for week in range(28):
+            label = first_monday + timedelta(weeks=week, days=weekday)
+            values = (sku, label.strftime("%m/%d/%Y"), 40 + week % 3)
+            if has_canonical:
+                writer.writerow(("bad sku", "not a date", "not a quantity", "North", *values))
+            else:
+                writer.writerow((*values, "North"))
+    stock.write_text(f"sku,as_of,on_hand\n{sku},{review},18\n")
+    inbound.write_text(f"sku,due_week,units\n{sku},{review + timedelta(weeks=1)},20\n")
+
+    main([
+        "run", "--weekly-sales", str(sales), "--week-anchor", anchor, "--inventory", str(stock),
+        "--inbound", str(inbound), "--output", str(output), "--calibration-weeks", "4", "--test-weeks", "4",
+    ])
+
+    payload = json.loads((output / "snapshot.json").read_text())
+    assert payload["summary"]["forecast_week"] == review.isoformat()
+    assert payload["skus"][0]["sku"] == sku
+    assert payload["skus"][0]["history"][-1] == {"week": "2024-07-08", "units": 40}
+    assert payload["skus"][0]["qualifying_receipts"] == [{"due_week": "2024-07-22", "units": 20}]
+    audit = json.loads((output / "run_audit.json").read_text())["weekly_sales_input"]
+    assert audit == {"columns": dict(zip(canonical, selected)), "week_anchor": anchor}
+    assert (
+        f"Weekly sales used '{selected[0]}' for sku, '{selected[1]}' for week, and '{selected[2]}' for units "
+        f"({anchor} labels mapped to Monday)."
+    ) in capsys.readouterr().out.splitlines()
+
+
 def test_weekly_preparation_cli_uses_singular_counts_for_one_store_and_item(tmp_path, capsys):
     exports = {
         "pos": "StoreCode,ItemNo,WeekStart,NetSalesEA\n007,001204,2026-11-30,14\n",
@@ -600,6 +644,42 @@ def test_approval_example_uses_weekly_forecast_gap_and_next_dated_receipt(tmp_pa
         assert tuple(purchase[sku][column] for column in RISK_COLUMNS) == risk
     assert json.loads(purchase["PANTRY-LG"]["pre_arrival_shortage_weeks"])[0] == expected["PANTRY-LG"][0]
     assert json.loads(purchase["PANTRY-SM"]["pre_arrival_shortage_weeks"]) == []
+
+
+def test_buyer_plan_uses_the_holdout_winner_for_the_next_review(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = tmp_path / "build"
+    inventory = tmp_path / "inventory.csv"
+    inventory.write_text("sku,as_of,on_hand\nAMERICANO,2025-03-24,5\n")
+    inbound = tmp_path / "inbound.csv"
+    inbound.write_text("sku,due_week,units\nAMERICANO,2025-03-31,10\n")
+
+    main([
+        "run", "--weekly-sales", str(examples / "coffee-weekly.csv"), "--output", str(output),
+        "--inventory", str(inventory), "--inbound", str(inbound), "--receipts-complete-as-of", "2025-03-24",
+    ])
+
+    snapshot = json.loads((output / "snapshot.json").read_text())
+    scores = {row["model"]: row["wape"] for row in snapshot["metrics"] if row["segment"] == "all"}
+    assert snapshot["summary"]["model"] == "gradient_boosting"
+    assert min(scores, key=scores.get) == snapshot["summary"]["planning_model"] == "trailing_mean"
+    assert scores["trailing_mean"] < scores["gradient_boosting"]
+    buyer = output / "buyer_plan.csv"
+    assert buyer.resolve().parent == (output / "current").resolve()
+    with buyer.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == [
+            "sku", "on_hand", "on_order", "forecast", "target_stock", "order_qty", "status", "reason",
+        ]
+        rows = {row["sku"]: row for row in reader}
+    assert len(rows) == len(snapshot["skus"]) == 8
+    americano = rows["AMERICANO"]
+    assert (americano["on_hand"], americano["on_order"], americano["forecast"]) == ("5", "10", "31.75")
+    assert int(americano["order_qty"]) == int(americano["target_stock"]) - 5 - 10
+    assert americano["status"] == "Historical scenario"
+    assert "before the next receipt" in americano["reason"]
+    assert rows["LATTE"]["status"] == "On hold"
+    assert "Stock count was assumed" in rows["LATTE"]["reason"]
 
 
 def test_shortage_uses_same_week_receipts_then_looks_for_the_next_receipt():

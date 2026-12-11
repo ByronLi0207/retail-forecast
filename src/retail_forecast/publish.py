@@ -7,8 +7,10 @@ from uuid import uuid4
 
 REPORT_FILENAME = "executive-summary.pdf"
 LEAD_TIME_PLAN_CSV = "lead_time_plan.csv"
+BUYER_PLAN_CSV = "buyer_plan.csv"
 ARTIFACTS = (
     "backtest.parquet",
+    BUYER_PLAN_CSV,
     "cohort_exclusions.csv",
     "forecasts.csv",
     "index.html",
