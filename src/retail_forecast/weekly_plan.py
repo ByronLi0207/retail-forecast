@@ -58,7 +58,11 @@ def write_weekly_plan(snapshot, item_master, output):
         rows.append((*keys, decision, cases, due, gap_date, gap_units))
 
     rows.sort(key=lambda row: tuple(key.casefold() for key in row[:3]))
-    columns = [index for index in range(len(COLUMNS)) if any(row[index] not in (None, "") for row in rows)]
+    columns = COLUMNS
+    if output.suffix.lower() == ".md":
+        populated = [index for index in range(len(columns)) if any(row[index] not in (None, "") for row in rows)]
+        columns = tuple(columns[index] for index in populated)
+        rows = [tuple(row[index] for index in populated) for row in rows]
     metadata = [
         ("Review week", summary.forecast_week),
         ("Run mode", summary.run_mode or "historical"),
@@ -90,8 +94,5 @@ def write_weekly_plan(snapshot, item_master, output):
         metadata.append(("Batch ID", summary.run_id))
     if summary.approval_expires_at is not None:
         metadata.append(("Approval expires (UTC)", summary.approval_expires_at))
-    write_handoff_file(
-        output, metadata, [COLUMNS[index] for index in columns],
-        [tuple(row[index] for index in columns) for row in rows], input_paths=(snapshot, item_master),
-    )
+    write_handoff_file(output, metadata, columns, rows, input_paths=(snapshot, item_master))
     return len(rows), open_units, gaps

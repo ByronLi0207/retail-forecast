@@ -67,9 +67,9 @@ def replace_handoff_and_note(staged, output, staged_note, note) -> None:
         raise
 
 
-def write_handoff_file(output: Path, metadata, headers, rows, *, input_paths=()) -> None:
+def write_handoff_file(output: Path, metadata, headers, rows, *, input_paths=(), batch_note=True) -> None:
     format_name = handoff_format(output)
-    note = batch_note_path(output) if format_name == "csv" else None
+    note = batch_note_path(output) if format_name == "csv" and batch_note else None
     destinations = (output, note) if note is not None else (output,)
     inputs = {path.resolve() for path in input_paths}
     resolved = tuple(path.resolve() for path in destinations)
@@ -81,9 +81,9 @@ def write_handoff_file(output: Path, metadata, headers, rows, *, input_paths=())
 
     with TemporaryDirectory(prefix=".handoff-", dir=output.parent) as stage:
         staged = Path(stage) / "table"
-        encoding = "utf-8-sig" if note is not None else "utf-8"
+        encoding = "utf-8-sig" if format_name == "csv" else "utf-8"
         with staged.open("w", encoding=encoding, newline="") as stream:
-            write_handoff(stream, format_name, metadata if note is None else (), headers, rows)
+            write_handoff(stream, format_name, metadata if format_name == "markdown" else (), headers, rows)
         if note is None:
             staged.replace(output)
             return

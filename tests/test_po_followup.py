@@ -134,14 +134,73 @@ def test_dated_gaps_match_only_the_next_arrival_day_even_in_the_same_week(tmp_pa
     )
     output = tmp_path / "followup.csv"
     assert write_po_followup(plan, ledger, output) == (2, 1)
-    _, rows = read_table(output)
-    assert [(row["Store"], row["PO number"], row["Expected arrival"], row["Action"], row["Shortage (EA)"])
-            for row in rows] == [
-        ("Shop1", "0000901", "2026-12-09", "Chase PO", str(gap)),
-        ("Shop1", "0000902", "2026-12-09", "Chase PO", ""),
-        ("Shop2", "", "", "Check PO ledger", "6"),
+    headers, rows = read_table(output)
+    assert "First shortage week" not in headers
+    assert [(row["Store"], row["First shortage date"], row["PO number"], row["Expected arrival"], row["Action"],
+             row["Shortage (EA)"]) for row in rows] == [
+        ("Shop1", "2026-12-08", "0000901", "2026-12-09", "Chase PO", str(gap)),
+        ("Shop1", "2026-12-08", "0000902", "2026-12-09", "Chase PO", ""),
+        ("Shop2", "2026-12-08", "", "", "Check PO ledger", "6"),
     ]
     assert "Next booked receipt date" in output.with_suffix(".batch.txt").read_text(encoding="utf-8")
+
+
+def test_item_master_routes_unmatched_gaps_by_supplier_and_date(tmp_path, capsys):
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text(
+        PLAN_HEADER.rstrip() + ",First shortage date\n\n,,,,,,,\n"
+        "001-000120,001,000120,2026-12-07,2026-12-07,6,12/09/2026,12/08/2026\n"
+        "002-000120,002,000120,2026-12-07,2026-12-07,4,,2026/12/09\n"
+        "003-000120,003,000120,2026-12-07,2026-12-07,8,,2026-12-07\n",
+        encoding="utf-8-sig",
+    )
+    ledger = tmp_path / "open-pos.csv"
+    ledger.write_text(
+        "StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\n"
+        "001,000120,0000901,00018,2026-12-09,48\n"
+        "002,000120,0000902,00021,2026-12-10,24\n",
+        encoding="utf-8-sig",
+    )
+    master = tmp_path / "items.csv"
+    master.write_text(
+        " Store Code , ITEM NO , Vendor Code , UnitsPerCase \n\n , , , \n"
+        "001,000120,00028,24\n002,000120,00018,6\n003,000120,00018,12\n",
+        encoding="utf-8-sig",
+    )
+    output = tmp_path / "followup.md"
+    main(["export-po-followup", "--shortages", str(plan), "--open-pos", str(ledger), "--item-master", str(master),
+          "--output", str(output)])
+    assert capsys.readouterr().out.splitlines() == [
+        "1 PO line to chase. 2 shortages without a matching PO.", f"Wrote {output}.",
+    ]
+    lines = output.read_text(encoding="utf-8").splitlines()
+    assert "- **Item master** items.csv" in lines
+    assert lines[-3:] == [
+        "| 00018 | 003 | 000120 | No open PO | 2026-12-07 | 8 |  |  |  |",
+        "| 00018 | 001 | 000120 | Chase PO | 2026-12-08 | 6 | 0000901 | 2026-12-09 | 48 |",
+        "| 00018 | 002 | 000120 | Check PO ledger | 2026-12-09 | 4 |  |  |  |",
+    ]
+
+
+@pytest.mark.parametrize(("master_rows", "line", "message"), [
+    ("001,000120,00018\n", 1, "Add a VendorCode for StoreCode 002 and ItemNo 000120"),
+    ("002,000120,00018\n002,000120,00021\n", 4, "Use one item master row per store and item"),
+])
+def test_unusable_item_master_reports_what_to_fix_and_keeps_output(tmp_path, master_rows, line, message):
+    plan = tmp_path / "lead_time_plan.csv"
+    plan.write_text(
+        PLAN_HEADER + "002-000120,002,000120,2026-12-07,2026-12-07,5,\n",
+        encoding="utf-8",
+    )
+    ledger = tmp_path / "open-pos.csv"
+    ledger.write_text("StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\n", encoding="utf-8")
+    master = tmp_path / "items.csv"
+    master.write_text("StoreCode,ItemNo,VendorCode\n\n" + master_rows, encoding="utf-8-sig")
+    output = tmp_path / "followup.csv"
+    output.write_text("previous result\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"items.csv\), line {line}, column 'itemno': {message}"):
+        write_po_followup(plan, ledger, output, item_master=master)
+    assert output.read_text(encoding="utf-8") == "previous result\n"
 
 
 def test_dated_gap_rejects_a_next_receipt_on_the_day_of_the_gap(tmp_path):

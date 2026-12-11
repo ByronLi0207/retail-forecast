@@ -49,9 +49,16 @@ def main(argv=None):
                         help="Write a buyer worksheet using SKU,StoreCode,ItemNo,VendorCode,UnitsPerCase.")
     export.add_argument("--output", type=Path,
                         help="Replace this file on success. Defaults to stdout without --item-master.")
+    draft = commands.add_parser("export-order-draft", help="Price a buyer's confirmed cases and check supplier minimums.")
+    draft.add_argument("--worksheet", type=Path, required=True, help="The buyer worksheet CSV with Actual cases filled in.")
+    draft.add_argument("--batch-note", type=Path, help="The original .batch.txt. Defaults to the worksheet's .batch.txt.")
+    draft.add_argument("--item-master", type=Path, required=True, help="Item master with case sizes and CaseCostCAD.")
+    draft.add_argument("--supplier-minimums", type=Path, required=True, help="CSV with VendorCode and MinimumOrderCAD.")
+    draft.add_argument("--output", type=Path, required=True, help="Write one .csv or .md order draft.")
     followup = commands.add_parser("export-po-followup", help="List the open POs to chase for projected shortages.")
     followup.add_argument("--shortages", type=Path, required=True, help="The batch's lead_time_plan.csv.")
     followup.add_argument("--open-pos", type=Path, required=True, help="The original open PO ledger CSV.")
+    followup.add_argument("--item-master", type=Path, help="Fill in suppliers for gaps without a matching PO.")
     followup.add_argument("--output", type=Path, required=True, help="Write a .csv or .md follow-up list.")
     prepare = commands.add_parser("prepare-weekly-inputs", help="Turn five store exports into seven planning CSVs.")
     prepare.add_argument("--pos", type=Path, required=True, help="Weekly POS sales CSV.")
@@ -95,12 +102,33 @@ def main(argv=None):
 
                 print(f"Wrote {batch_note_path(arguments.output)}.")
         return
+    if arguments.command == "export-order-draft":
+        from .handoff import batch_note_path
+        from .order_draft import write_order_draft
+
+        try:
+            count, amount, below = write_order_draft(
+                arguments.worksheet, arguments.batch_note or batch_note_path(arguments.worksheet),
+                arguments.item_master, arguments.supplier_minimums, arguments.output,
+            )
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Order draft export failed: {exc}\n")
+        lines = "line" if count == 1 else "lines"
+        if below == 1:
+            review = "1 total below its supplier minimum."
+        else:
+            review = f"{below} totals below their supplier minimums."
+        print(f"{count} {lines} to order for CAD {amount}. {review}")
+        print(f"Wrote {arguments.output}.")
+        return
     if arguments.command == "export-po-followup":
         from .handoff import batch_note_path
         from .po_followup import write_po_followup
 
         try:
-            matched, unmatched = write_po_followup(arguments.shortages, arguments.open_pos, arguments.output)
+            matched, unmatched = write_po_followup(
+                arguments.shortages, arguments.open_pos, arguments.output, item_master=arguments.item_master,
+            )
         except (ValueError, OSError) as exc:
             parser.exit(1, f"PO follow-up export failed: {exc}\n")
         po = "PO line" if matched == 1 else "PO lines"

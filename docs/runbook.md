@@ -121,7 +121,7 @@ Wrote build-weekly-review/weekly-plan.md.
 
 The handoff includes zero-order rows and holds. The dated projection spreads the weekly sales forecast evenly across seven days and credits receipts before sales on the due date. The first gap counts projected unmet sales in the first affected week, stopping at the next scheduled receipt if it arrives earlier. The projection uses current stock and open receipts. It leaves out the proposed order. Review gaps with the buyer and use the [live approval export](#build-and-export-the-live-plan) before ordering.
 
-The Markdown file includes the batch settings above the table. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. Empty columns are omitted. Import supplier, store and item identifiers as Text to retain leading zeros.
+The Markdown file includes the batch settings above the table and leaves out empty columns. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. The CSV always has the eight columns shown above. Import supplier, store and item identifiers as Text to retain leading zeros.
 
 ## Test lead time and cost assumptions
 
@@ -421,9 +421,40 @@ DEMO-PACK,CAFE01,001201,12,2,,
 
 In Excel, import the store, item and supplier columns as Text to keep leading zeros. Fill in **Actual cases** and **Notes** and confirm supplier minimums before ordering. Keep buyer edits in a separate working file if you plan to export again. The same export with a `.md` suffix puts the batch details above the table for review notes. Only ready orders appear in the sheet. Check `purchase_plan.csv` for holds.
 
+### Price a buyer worksheet
+
+Fill in **Actual cases** on the checked buyer worksheet. Use `0` to cancel a line. Keep the worksheet's original `.batch.txt` beside it. If you rename the worksheet, pass the original note with `--batch-note`. Keep supplier, store and item codes as Text when importing or saving in Excel.
+
+Use the item master with `StoreCode,ItemNo,VendorCode,UnitsPerCase,CaseCostCAD`. Supply `VendorCode,MinimumOrderCAD` with one row per supplier. Use `0` for a supplier with no minimum. The draft prices the confirmed cases in CAD before tax and freight. It checks the supplier minimum separately at each store with cases to order.
+
+These [example files](../examples/order-draft/) are synthetic. The buyer cuts the oat drink from five cases to four and cancels the rolled oats.
+
+```sh
+uv run --locked retail-forecast export-order-draft --worksheet examples/order-draft/buyer-edits.csv \
+  --item-master examples/order-draft/items.csv --supplier-minimums examples/order-draft/supplier-minimums.csv \
+  --output order-draft.csv
+```
+
+```text
+3 lines to order for CAD 358.20. 1 total below its supplier minimum.
+Wrote order-draft.csv.
+```
+
+```csv
+Batch ID,Supplier,Store,Item number,Actual cases,Actual (EA),Amount (CAD),Minimum (CAD),Below minimum (CAD)
+DEMO-2026-12-07,00018,001,002410,4,48,98.40,,
+DEMO-2026-12-07,00018,001,002411,2,12,152.10,,
+DEMO-2026-12-07,00018,001,,,,250.50,250.00,0.00
+DEMO-2026-12-07,00018,004,002412,3,72,107.70,,
+DEMO-2026-12-07,00018,004,002413,0,0,0.00,,
+DEMO-2026-12-07,00018,004,,,,107.70,250.00,142.30
+```
+
+A blank item number marks the total for that supplier and store. Use only the item rows to sum the full order. Choose a `.md` output for a meeting table with the batch note details above it. Use the draft for budget review and follow the live approval steps before placing orders.
+
 ### Find open POs to chase
 
-Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt date. Both show the original ETA from the PO ledger.
+Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt date and shows the first day of the gap. Both show the original ETA from the PO ledger.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_time_plan.csv \
@@ -447,11 +478,14 @@ DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,,PO00082,2026-12-14,24
 
 The shortage quantity appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
 
+Add `--item-master examples/buyer_items.csv` to the command above to fill in the supplier for the `CAFE02/001201` gap from the item master. For your own exports, use a master with `StoreCode,ItemNo,VendorCode`. A matched line keeps the supplier from the PO. With the master supplied, the table groups by supplier and puts earlier gaps first within each group.
+
 After building the [dated example](#plan-with-actual-arrival-dates), run this command to list all four PO lines to chase, including the Wednesday receipt.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-weekly-review/lead_time_plan.csv \
-  --open-pos examples/weekly-buy/open-pos.csv --output build-weekly-review/po-followup.csv
+  --open-pos examples/weekly-buy/open-pos.csv --item-master examples/weekly-buy/items.csv \
+  --output build-weekly-review/po-followup.csv
 ```
 
 ```text
@@ -461,11 +495,11 @@ Wrote build-weekly-review/po-followup.batch.txt.
 ```
 
 ```csv
-Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
+Supplier,Store,Item number,Action,First shortage date,Shortage (EA),PO number,Expected arrival,Open (EA)
 V-BEV,W02,000577,Chase PO,2026-12-07,4,001799,2026-12-09,48
-V-DRY,W01,000418,Chase PO,2026-12-07,16,001780,2026-12-16,6
-V-DRY,W01,000418,Chase PO,2026-12-07,,001781,2026-12-16,24
-V-PACK,W02,000702,Chase PO,2026-12-07,30,001795,2026-12-14,36
+V-DRY,W01,000418,Chase PO,2026-12-09,16,001780,2026-12-16,6
+V-DRY,W01,000418,Chase PO,2026-12-09,,001781,2026-12-16,24
+V-PACK,W02,000702,Chase PO,2026-12-08,30,001795,2026-12-14,36
 ```
 
 ### Why a copied snapshot cannot be exported

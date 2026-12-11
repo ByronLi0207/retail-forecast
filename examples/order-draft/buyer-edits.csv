@@ -1,0 +1,5 @@
+Supplier,Store,Item number,Units per case,Suggested cases,Actual cases,Notes
+00018,001,002410,12,5,4,Reduced by one case
+00018,001,002411,6,2,2,
+00018,004,002412,24,3,3,
+00018,004,002413,12,2,0,Cancelled

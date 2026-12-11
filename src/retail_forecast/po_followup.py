@@ -13,7 +13,8 @@ STORE = "store"
 ITEM = "item number"
 REVIEW = "review week"
 FIRST_GAP = "first shortage week"
-FIRST_DATE = "first shortage date"
+FIRST_DATE_HEADER = "First shortage date"
+FIRST_DATE = FIRST_DATE_HEADER.lower()
 GAP_UNITS = "short in first shortage week (units)"
 NEXT_RECEIPT = "next open receipt"
 NEW_ORDER_DUE = "new order due"
@@ -42,7 +43,8 @@ def _arrival_dates(values):
 
 def _read_shortages(path):
     optional = (STORE, ITEM, FIRST_GAP, FIRST_DATE, GAP_UNITS, NEXT_RECEIPT, NEW_ORDER_DUE, *PLAN_METADATA)
-    frame = read_csv_fields(path, ("sku", REVIEW), "Lead time plan", optional_fields=optional)
+    frame = read_csv_fields(path, ("sku", REVIEW), "Lead time plan", optional_fields=optional,
+                            skip_empty_records=True)
     dated = FIRST_DATE in frame
     if frame.empty:
         return [], [], dated
@@ -102,7 +104,6 @@ def _read_shortages(path):
                              f"Use the next booked receipt {timing} after the first shortage.")
         next_receipts = receipts.dt.strftime("%Y-%m-%d").where(have_receipt, "").loc[actionable]
     shortages = list(zip(keys.loc[actionable, STORE], keys.loc[actionable, ITEM],
-                         weeks.loc[actionable].dt.strftime("%Y-%m-%d"),
                          first_dates.loc[actionable].dt.strftime("%Y-%m-%d"),
                          counts.loc[actionable], next_receipts))
     return metadata, shortages, dated
@@ -136,43 +137,69 @@ def _read_open_pos(path, dated):
     return by_receipt, latest_receipt
 
 
-def write_po_followup(shortages_path: Path, open_pos_path: Path, output: Path) -> tuple[int, int]:
+def _read_suppliers(path):
+    fields = ("storecode", "itemno", "vendorcode")
+    frame = read_csv_fields(path, fields, "Item master", compact_headers=True, skip_empty_records=True)
+    for field in fields:
+        code = frame[field].str.strip()
+        _validate_csv_column(frame[field], ~code.str.fullmatch(SOURCE_KEY),
+                             "Use a nonblank identifier on one line, beginning with a letter or digit.")
+        frame[field] = code
+    keys = frame[list(fields[:2])].apply(lambda column: column.str.upper())
+    _validate_csv_column(frame["itemno"], keys.duplicated(), "Use one item master row per store and item.")
+    return frame
+
+
+def write_po_followup(
+    shortages_path: Path, open_pos_path: Path, output: Path, *, item_master: Path | None = None,
+) -> tuple[int, int]:
     """Write a buyer's supplier follow-up list and count matched lines and unmatched gaps."""
     batch, shortages, dated = _read_shortages(shortages_path)
     open_pos, latest_receipt = _read_open_pos(open_pos_path, dated)
+    metadata = [("Lead time plan", shortages_path.name), ("Open PO ledger", open_pos_path.name)]
+    inputs = (shortages_path, open_pos_path)
+    suppliers = {}
+    if item_master is not None:
+        master = _read_suppliers(item_master)
+        suppliers = master.set_index(["storecode", "itemno"])["vendorcode"].to_dict()
+        metadata.append(("Item master", item_master.name))
+        inputs = (*inputs, item_master)
     matched = []
     unmatched = []
-    for store, item, first_week, first_date, shortage, next_receipt in shortages:
+    for store, item, first_date, shortage, next_receipt in shortages:
         receipts = open_pos.get((store, item, next_receipt), ())
         if receipts:
-            matched.extend((supplier, store, item, "Chase PO", first_week, shortage, po, date, units)
+            matched.extend((supplier, store, item, "Chase PO", first_date, shortage, po, date, units)
                            for supplier, po, date, units in receipts)
         else:
             unexplained = next_receipt or latest_receipt.get((store, item), "") > first_date
             action = "Check PO ledger" if unexplained else "No open PO"
-            unmatched.append(("", store, item, action, first_week, shortage, "", "", ""))
+            supplier = suppliers.get((store, item), "")
+            if item_master is not None and not supplier:
+                _header_error(master, "itemno", f"Add a VendorCode for StoreCode {store} and ItemNo {item}.")
+            unmatched.append((supplier, store, item, action, first_date, shortage, "", "", ""))
+    ordered = sorted(matched) + sorted(unmatched)
+    if item_master is not None:
+        ordered.sort(key=lambda row: (row[0].casefold(), row[4], row[1].casefold(), row[2].casefold()))
     rows = []
     shown_shortages = set()
-    for supplier, store, item, action, first_week, shortage, po, date, units in sorted(matched):
+    for supplier, store, item, action, first_date, shortage, po, date, units in ordered:
         key = (store, item)
         quantity = "" if key in shown_shortages else shortage
-        rows.append((supplier, store, item, action, first_week, quantity, po, date, units))
+        rows.append((supplier, store, item, action, first_date, quantity, po, date, units))
         shown_shortages.add(key)
-    rows.extend(sorted(unmatched))
-    headers = HEADERS
+    headers = tuple(FIRST_DATE_HEADER if dated and header == "First shortage week" else header for header in HEADERS)
     if rows:
         keep = [i for i, column in enumerate(zip(*rows)) if any(value != "" for value in column)]
         headers = tuple(headers[i] for i in keep)
         rows = [tuple(row[i] for i in keep) for row in rows]
-    metadata = [
-        ("Lead time plan", shortages_path.name),
-        ("Open PO ledger", open_pos_path.name),
+    metadata.extend([
         *batch,
         ("Units", "Each (EA)"),
         ("Shortages shown", "Before the new order is due, when its date is supplied."),
         ("Match rule", f"Next booked receipt {'date' if dated else 'week'} for the same store and item. "
          "Show the shortage quantity on the first row."),
         ("Retail forecast version", __version__),
-    ]
-    write_handoff_file(output, metadata, headers, rows, input_paths=(shortages_path, open_pos_path))
+    ])
+    write_handoff_file(output, metadata, headers, rows, input_paths=inputs)
     return len(matched), len(unmatched)

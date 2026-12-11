@@ -46,7 +46,7 @@ Both forecast commands write to `build/`.
 | [Build this week's approval queue](docs/runbook.md#build-and-export-the-live-plan) | Follow the runbook example. |
 | [Make a buyer worksheet](docs/runbook.md#make-a-buyer-worksheet-by-supplier) | `uv run --locked retail-forecast export-approval --snapshot build-buyer/snapshot.json --active-output build-buyer --item-master examples/buyer_items.csv --output build-buyer/buyer-worksheet.csv` |
 
-Build the approval queue before making the buyer worksheet. Use the same build to [find open POs to chase](docs/runbook.md#find-open-pos-to-chase). To start with store exports, [prepare a weekly buying batch](docs/runbook.md#prepare-a-weekly-buying-batch).
+Build the approval queue before making the buyer worksheet. [Price the buyer's changes](docs/runbook.md#price-a-buyer-worksheet) before sign-off. Use the same build to [find open POs to chase](docs/runbook.md#find-open-pos-to-chase). To start with store exports, [prepare a weekly buying batch](docs/runbook.md#prepare-a-weekly-buying-batch).
 
 The [usage guide](docs/runbook.md) has full commands and sample outputs.
 

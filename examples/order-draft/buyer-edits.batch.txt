@@ -1,0 +1,3 @@
+Batch ID: DEMO-2026-12-07
+Review week: 2026-12-07
+Approval expires (UTC): 2026-12-14T07:00:00Z

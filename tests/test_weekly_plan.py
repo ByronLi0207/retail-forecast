@@ -128,6 +128,49 @@ def test_monday_receipt_is_available_before_that_days_sales_and_cutoff_is_exclus
     assert result["short_before_new_order_units"] == (2 + 5 * 3 - 10)
 
 
+def test_weekly_csv_keeps_its_columns_without_open_receipts_or_gaps(tmp_path, capsys):
+    stock, open_pos = tmp_path / "stock.csv", tmp_path / "open-pos.csv"
+    with stock.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("StoreCode", "ItemNo", "AsOf", "OnHandEA"))
+        for row in read_rows(EXAMPLE / "stock.csv"):
+            writer.writerow((row["StoreCode"], row["ItemNo"], row["AsOf"], 300))
+    open_pos.write_text("StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA\n", encoding="utf-8")
+
+    inputs, build = tmp_path / "inputs", tmp_path / "build"
+    main([
+        "prepare-weekly-inputs", "--pos", str(EXAMPLE / "pos-weekly.csv"), "--stock", str(stock),
+        "--open-pos", str(open_pos), "--item-master", str(EXAMPLE / "items.csv"),
+        "--availability", str(EXAMPLE / "availability.csv"), "--output", str(inputs),
+    ])
+    main([
+        "run", "--weekly-sales", str(inputs / "sales.csv"), "--inventory", str(inputs / "stock.csv"),
+        "--no-open-receipts", "--receipts-complete-as-of", "2026-12-07",
+        "--sku-lead-times", str(inputs / "lead-times.csv"), "--ordering-constraints", str(inputs / "packs.csv"),
+        "--planning-method", "buffered-mean", "--service-quantile", "0.90", "--output", str(build),
+    ])
+    capsys.readouterr()
+    export = [
+        "export-weekly-plan", "--snapshot", str(build / "snapshot.json"),
+        "--item-master", str(inputs / "items.csv"),
+    ]
+    csv_path, markdown = tmp_path / "weekly-plan.csv", tmp_path / "weekly-plan.md"
+    main([*export, "--output", str(csv_path)])
+    assert capsys.readouterr().out.splitlines()[0] == "18 store-item rows. 0 EA due this week. 0 projected gaps to review."
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    assert header == [
+        "Supplier", "Store", "Item number", "Decision", "Suggested cases",
+        "This week due (EA by date)", "First gap date", "First gap (EA)",
+    ]
+    assert len(rows) == 18
+    assert all(row[-3:] == ["", "", ""] for row in rows)
+
+    main([*export, "--output", str(markdown)])
+    table_header = next(line for line in markdown.read_text(encoding="utf-8").splitlines() if line.startswith("| "))
+    assert table_header == "| Supplier | Store | Item number | Decision | Suggested cases |"
+
+
 def test_dated_inbound_reads_grouped_counts_and_rejects_duplicate_actual_dates(tmp_path):
     source = tmp_path / "arrivals.csv"
     source.write_text('\ufeff SKU , Expected Date , Units\n,,\nA,12/09/2026,"1,250"\nA,2026/12/10,5\n', encoding="utf-8")
