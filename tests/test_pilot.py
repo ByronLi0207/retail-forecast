@@ -241,6 +241,30 @@ def test_positive_approval_queue_excludes_assumed_and_unmatched_rows(tmp_path):
     assert audit["pilot_input_sha256"]["availability"] == hashlib.sha256(availability.read_bytes()).hexdigest()
 
 
+def test_q90_scenario_uses_the_rank_required_by_the_approval_gate(tmp_path):
+    start = date(2024, 1, 1)
+    review_week = start + timedelta(weeks=52)
+    sales = tmp_path / "weekly.csv"
+    sales.write_text("sku,week,units\n" + "".join(
+        f"A,{start + timedelta(weeks=index)},{20 if index == 51 else 10}\n"
+        for index in range(52)
+    ), encoding="utf-8")
+    stock = tmp_path / "inventory.csv"
+    stock.write_text(f"sku,as_of,on_hand\nA,{review_week},0\n", encoding="utf-8")
+    payload = run_pipeline(
+        tmp_path / "build", tmp_path / "cache",
+        RunSettings(calibration_weeks=12, planning_policy="buffered_baseline", service_quantile=0.90),
+        weekly_sales_path=sales, inventory_path=stock, no_open_receipts=True,
+        receipts_complete_as_of=review_week,
+    )
+    plan = payload["skus"][0]
+    assert plan["protection_calibration_n"] == 12
+    assert plan["order_status"] == "scenario_ready"
+    # Rank 12 includes the latest settled two-week miss of 10 units, adjusted for current variability.
+    assert plan["protection_q90"] == pytest.approx(25 + 100 * (12 ** 0.5) / 13)
+    assert plan["scenario_quantity"] == 52
+
+
 def test_one_sku_q95_is_indicative_when_the_residual_count_is_thin(tmp_path):
     example = Path(__file__).resolve().parents[1] / "examples" / "weekly_sales.csv"
     sales = tmp_path / "weekly.csv"

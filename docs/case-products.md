@@ -35,11 +35,11 @@ Historical run for the week of 2024-12-30.
 20 SKUs are on hold because no stock counts were supplied. See build-products/forecasts.csv for unit forecasts.
 Open build-products/index.html for the dashboard.
 Modeled 20 SKUs. Rolling test from 2024-09-09 to 2024-12-23.
-Observed coverage of the nominal 90% weekly interval for gradient_boosting was 87.8%.
+Observed coverage of the nominal 90% weekly interval for gradient_boosting was 85.0%.
 The purchase plan uses gradient_boosting at the 85% ordering quantile.
 See build-products/run_audit.json for input checks and run settings.
 sku,week,model,point,lower,upper
-P135,2024-12-30,gradient_boosting,24.84079085,13.88653624,35.79504546
+P135,2024-12-30,gradient_boosting,24.84079085,10.30457558,39.37700612
 model,segment,n,observed_units,wape
 seasonal_naive,all,320,10991,0.1785096897
 exponential_smoothing,all,320,10991,0.1733350607
@@ -49,8 +49,8 @@ trailing_mean,all,320,10991,0.1785096897
 
 ## How to read it
 
-Read `point` as units for the next week. For P135 the forecast is about 25, with a 90% interval of roughly 14 to 36.
-Coverage pools 20 products over 16 test weeks, 320 forecasts in all. The interval held 87.8% of them, a little under 90%. Here gradient boosting had the lowest WAPE on the test weeks, 16.7% against 17.9% for the four-week average. In the coffee and fuel cases the four-week average won.
+Read `point` as units for the next week. For P135 the forecast is about 25, with a nominal 90% interval of roughly 10 to 39.
+Coverage pools 20 products over 16 test weeks, 320 forecasts in all. Actual sales fell within the interval in 85.0% of those forecasts. Here gradient boosting had the lowest WAPE on the test weeks, 16.7% against 17.9% for the four-week average. In the coffee and fuel cases the four-week average won.
 Seasonal naive and the four-week average match because one year of data has no sales from the same week a year earlier, so seasonal naive falls back to the four-week average.
 We recomputed the four-week average WAPE in R from the CSV alone and got the same 0.1785096897 over 10,991 units.
 

@@ -152,10 +152,10 @@ Compare PANTRY-LG in the [one-week lead example](../README.md#build-a-sample-pur
 
 | Supplier lead time | Protection window | Target stock | Open receipts counted | Suggested order |
 | --- | --- | ---: | ---: | ---: |
-| 1 week | 2 weeks | 199 | 5 | 182 |
-| 2 weeks | 3 weeks | 289 | 95 | 182 |
+| 1 week | 2 weeks | 204 | 5 | 187 |
+| 2 weeks | 3 weeks | 294 | 95 | 187 |
 
-Both runs start with 12 units on hand. The longer lead adds 90 units to the target and brings 90 more units of open receipts into the plan, so both runs suggest 182 units. If the extra receipts exceed the rise in target stock, a longer lead can reduce the suggested order.
+Both runs start with 12 units on hand. The longer lead adds 90 units to the target and brings 90 more units of open receipts into the plan, so both runs suggest 187 units. If the extra receipts exceed the rise in target stock, a longer lead can reduce the suggested order.
 
 Use `--holding-cost` for the cost in GBP to carry one unit of leftover stock for a week. Use `--shortage-cost` for the cost in GBP per unit of unmet sales.
 
@@ -191,7 +191,7 @@ Two historical orders from the review CSV. Lead times are in weeks and quantitie
 
 | Store | Item number | Lead time | First shortage | Shortage before new order arrives | Suggested order |
 | --- | --- | ---: | ---: | ---: | ---: |
-| DEMO01 | 001200 | 2 | 79 | 164 | 182 |
+| DEMO01 | 001200 | 2 | 79 | 164 | 187 |
 | DEMO01 | 001201 | 1 | 15 | 15 | 57 |
 
 Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own cutoff. In the CSV, `Short in first shortage week (units)` is the first weekly gap in the full protection period. With actual receipt dates, it stops at the next receipt if it arrives during that week and `First shortage date` shows the first affected day. `Cumulative shortage before new order arrives (units)` adds the projected gaps up to the day before the new order is due. Both use the weekly point forecast and saved receipts.
@@ -263,7 +263,7 @@ The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside
 
 Run the [sample purchase plan](../README.md#build-a-sample-purchase-plan) to try dated stock and receipts. The review is December 30, 2024. With the default one-week lead, the January 6 receipt counts. January 13 is the first day after the protection window. The suggested quantity is target stock minus on-hand stock and eligible inbound, with a minimum of zero. The review flag appears after eight consecutive weeks without recorded sales and includes the last week with a sale.
 
-The historical example writes a 182-unit suggestion for PANTRY-LG to `scenario_queue.csv`. To enter that queue, an item needs a dated stock count and confirmed receipts. Resolve any sales activity hold first. The tool needs at least four past review dates with sales recorded for the full protection window. A higher ordering target can require more sales history. If a check fails, the order goes on hold and the suggestion stays visible. An eligible item with a zero quantity shows **No order needed** and stays out of both queues. See the [approval rules](../METHODOLOGY.md#weekly-buying-replay).
+The historical example writes a 187-unit suggestion for PANTRY-LG to `scenario_queue.csv`. To enter that queue, an item needs a dated stock count and confirmed receipts. Resolve any sales activity hold first. The tool needs at least four past review dates with sales recorded for the full protection window. A higher ordering target can require more sales history. If a check fails, the order goes on hold and the suggestion stays visible. An eligible item with a zero quantity shows **No order needed** and stays out of both queues. See the [approval rules](../METHODOLOGY.md#weekly-buying-replay).
 
 ### Confirm there are no open receipts
 
@@ -334,7 +334,7 @@ The `cut` command prints these columns.
 
 ```text
 sku,raw_order_quantity,pack_size,minimum_order_quantity,order_quantity
-PANTRY-LG,182,24,150,192
+PANTRY-LG,187,24,150,192
 PANTRY-SM,42,12,53,60
 STORAGE-A,16,1,0,16
 STORAGE-B,12,1,0,12
@@ -363,7 +363,7 @@ The gap is rounded up to whole units. The receipt is the first one due after the
 
 ```csv
 sku,review_week,scenario_quantity,first_shortage_week,next_receipt_week,shortage_units,receipt_risk
-PANTRY-LG,2024-12-30,182,2024-12-30,2025-01-06,79,shortage_before_receipt
+PANTRY-LG,2024-12-30,187,2024-12-30,2025-01-06,79,shortage_before_receipt
 PANTRY-SM,2024-12-30,57,2024-12-30,,15,shortage_no_receipt
 ```
 

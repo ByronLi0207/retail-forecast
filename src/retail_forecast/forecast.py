@@ -218,7 +218,8 @@ def _forecast_rows(
                 values["protection_calibration_n"][in_segment] = len(errors)
                 values["protection_calibration_pool"][in_segment] = source
                 for level in policy_quantiles:
-                    offset = errors[ceil(level * len(errors)) - 1]
+                    rank = min(len(errors), ceil((len(errors) + 1) * level))
+                    offset = errors[rank - 1]
                     values[_policy_column(level)][in_segment] = np.maximum(
                         0.0,
                         protection[position, in_segment] + offset * protection_scales[origin, in_segment],
@@ -304,8 +305,8 @@ def run_forecast(
 
     Intervals scale absolute out-of-sample errors by each SKU's recent sales
     variability and cap the corrected conformal rank at the largest score.
-    Protection quantiles instead use signed direct-horizon errors,
-    whose complete actuals become eligible only once the full horizon has passed.
+    Protection quantiles apply the same rank correction and cap to signed direct-horizon
+    errors, which become eligible only once the full horizon has passed.
     Protection calibration weeks count distinct settled origins in that dense panel pool.
     SKU lead times override the default lead time and add one week for review.
     Both use errors from the sales segment, then from items with similar sales

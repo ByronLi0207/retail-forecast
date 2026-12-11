@@ -107,12 +107,17 @@ weeks, and the booster can fit the cumulative target directly with eligible
 historical labels. Signed cumulative residuals use the same pooling rules
 and use the protection horizon in weeks times the same weekly variability scale.
 An origin contributes a residual only once the **last** week in its cumulative
-window has finished. Each policy takes the empirical residual quantile at
-rank `ceil(q * n)`, adds it back to the cumulative point forecast, and floors at
-zero. The procedure calibrates a cumulative sales target directly and can retain
-the impact of dependence within the horizon. Calibration counts and pool names
-are available on forecast rows. The audit reports hit rates and pinball loss
-for each quantile by segment and overall on fully observed test windows.
+window has finished. Each policy takes the sorted residual at rank
+`ceil(q * (n + 1))` from `n` errors, multiplies it by the current protection
+scale, adds it to the cumulative point forecast, and floors the target at zero.
+If the rank exceeds `n`, the largest available residual gives an indicative
+target and the order is held. With an attainable rank and exchangeable scores,
+the marginal probability of covering the next outcome is at least `q`.
+Rolling model updates, shared sales patterns across items, and overlapping
+protection windows can break exchangeability. The audit therefore reports
+observed hit rates and pinball loss for each quantile by segment and overall
+on fully observed test windows. Calibration counts and pool names appear on
+forecast rows.
 The buffered four-week mean projects the prior-four-week average over the
 same protection horizon, and uses the same calibration window, pooling rules,
 scale, residual rank and maturity rules as the selected forecast. Each method
