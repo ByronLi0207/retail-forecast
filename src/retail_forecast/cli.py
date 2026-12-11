@@ -28,7 +28,7 @@ def main(argv=None):
     run.add_argument("--ordering-constraints", type=Path,
                      help="Supplier CSV with sku,pack_size,minimum_order_quantity columns.")
     receipts = run.add_mutually_exclusive_group()
-    receipts.add_argument("--inbound", type=Path, help="Complete open receipt CSV with sku,due_week,units columns.")
+    receipts.add_argument("--inbound", type=Path, help="Open receipts with sku,due_week,units or sku,expected_date,units.")
     receipts.add_argument("--no-open-receipts", action="store_true", help="Confirm the dated stock has zero open receipts.")
     run.add_argument("--receipts-complete-as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                      help="Attest to the open receipt ledger, or zero receipts, at this review date.")
@@ -53,6 +53,17 @@ def main(argv=None):
     followup.add_argument("--shortages", type=Path, required=True, help="The batch's lead_time_plan.csv.")
     followup.add_argument("--open-pos", type=Path, required=True, help="The original open PO ledger CSV.")
     followup.add_argument("--output", type=Path, required=True, help="Write a .csv or .md follow-up list.")
+    prepare = commands.add_parser("prepare-weekly-inputs", help="Turn five store exports into seven planning CSVs.")
+    prepare.add_argument("--pos", type=Path, required=True, help="Weekly POS sales CSV.")
+    prepare.add_argument("--stock", type=Path, required=True, help="Monday stock on hand CSV.")
+    prepare.add_argument("--open-pos", type=Path, required=True, help="Original dated open PO ledger CSV.")
+    prepare.add_argument("--item-master", type=Path, required=True, help="Supplier, case and lead time CSV.")
+    prepare.add_argument("--availability", type=Path, required=True, help="Weekly availability evidence CSV.")
+    prepare.add_argument("--output", type=Path, required=True, help="Directory for the seven planning CSVs.")
+    weekly = commands.add_parser("export-weekly-plan", help="Write one review table for the whole replenishment batch.")
+    weekly.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"), help="A completed build's snapshot.")
+    weekly.add_argument("--item-master", type=Path, required=True, help="The batch item master with original buying keys.")
+    weekly.add_argument("--output", type=Path, required=True, help="Write a .csv or .md plan.")
     serve = commands.add_parser("serve", help="Serve a completed forecast snapshot.")
     serve.add_argument("--snapshot", type=Path, default=Path("build/snapshot.json"))
     serve.add_argument("--host", default="127.0.0.1")
@@ -85,6 +96,7 @@ def main(argv=None):
                 print(f"Wrote {batch_note_path(arguments.output)}.")
         return
     if arguments.command == "export-po-followup":
+        from .handoff import batch_note_path
         from .po_followup import write_po_followup
 
         try:
@@ -95,6 +107,38 @@ def main(argv=None):
         gap = "shortage" if unmatched == 1 else "shortages"
         print(f"{matched} {po} to chase. {unmatched} {gap} without a matching PO.")
         print(f"Wrote {arguments.output}.")
+        if arguments.output.suffix.lower() == ".csv":
+            print(f"Wrote {batch_note_path(arguments.output)}.")
+        return
+    if arguments.command == "prepare-weekly-inputs":
+        from .weekly_inputs import prepare_weekly_inputs
+
+        try:
+            inputs = prepare_weekly_inputs(
+                arguments.pos, arguments.stock, arguments.open_pos, arguments.item_master,
+                arguments.availability, arguments.output,
+            )
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"Weekly input preparation failed: {exc}\n")
+        print(f"Prepared {inputs.item_count} store-item pairs across {inputs.store_count} stores for {inputs.review_week}.")
+        print(f"Coverage: {inputs.stock_count} with stock counts. {inputs.availability_count} with availability records.")
+        print(f"Open POs: {inputs.po_line_count} lines and {inputs.open_units} EA in, "
+              f"{inputs.receipt_row_count} receipt rows and {inputs.receipt_units} EA out.")
+        print(f"Wrote 7 planning CSVs to {arguments.output}.")
+        return
+    if arguments.command == "export-weekly-plan":
+        from .handoff import batch_note_path
+        from .weekly_plan import write_weekly_plan
+
+        try:
+            count, open_units, gaps = write_weekly_plan(arguments.snapshot, arguments.item_master, arguments.output)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            parser.exit(1, f"Weekly plan export failed: {exc}\n")
+        label = "gap" if gaps == 1 else "gaps"
+        print(f"{count} store-item rows. {open_units} EA due this week. {gaps} projected {label} to review.")
+        print(f"Wrote {arguments.output}.")
+        if arguments.output.suffix.lower() == ".csv":
+            print(f"Wrote {batch_note_path(arguments.output)}.")
         return
     if arguments.live:
         fields = ("planning_method", "service_quantile", "holding_cost", "shortage_cost", "business_timezone")

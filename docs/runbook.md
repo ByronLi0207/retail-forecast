@@ -43,6 +43,7 @@ Each Monday label denotes a complete sales week. The purchase plan is for the Mo
 | weekly sales | `sku,week,units` | units sold per SKU per week, labeled by Monday |
 | inventory | `sku,as_of,on_hand` | stock on hand on the review date |
 | inbound | `sku,due_week,units` | open receipts and the week they are due |
+| inbound with actual dates | `sku,expected_date,units` | open receipts and their expected arrival dates |
 
 Use UTF-8 CSVs. Required headers are matched without regard to case or surrounding spaces. Extra named columns are ignored. A column with no header may contain only blank cells. A SKU starts with a letter or digit and may contain up to 40 ASCII letters, digits, dots, underscores or hyphens in total. Codes are normalized to uppercase. Sales, on-hand and receipt counts are nonnegative whole units of at most nine digits. Quote comma-grouped counts such as `"1,200"`.
 
@@ -52,7 +53,66 @@ Default settings need 48 complete weeks, with at least 16 for initial training, 
 
 A modeled SKU needs a sale in the first eight training weeks and at least six training weeks with sales. The default cap is 80 SKUs per demand segment. Set `--skus-per-segment` to change it.
 
-Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complete sales week. Use that date for inventory `as_of` and `--receipts-complete-as-of`. Inbound `due_week` must be a later Monday.
+Use `YYYY-MM-DD` for dates. The review date is the Monday after the last complete sales week. Use that date for inventory `as_of` and `--receipts-complete-as-of`. Inbound `due_week` must be a later Monday. For `expected_date`, use one row per SKU and actual arrival date. Monday receipts still open at the stock count can use that Monday's date. Reconcile earlier receipts before running the plan.
+
+## Prepare a weekly buying batch
+
+The [weekly buying example](../examples/weekly-buy/) is synthetic. It covers 64 weeks of POS sales for 18 store-item pairs across three shops. It uses EA for eaches and whole weeks for supplier lead times. Use the same five exports for each Monday review.
+
+| Export | Columns |
+| --- | --- |
+| Weekly POS | `StoreCode,ItemNo,WeekStart,NetSalesEA` |
+| Monday stock | `StoreCode,ItemNo,AsOf,OnHandEA` |
+| Open POs | `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA` |
+| Item master | `StoreCode,ItemNo,VendorCode,UnitsPerCase,MinimumOrderEA,LeadWeeks` |
+| On-shelf checks | `StoreCode,ItemNo,WeekStart,Status` |
+
+Use the original store and item codes, including leading zeros. An optional `SKU` in the master supplies an existing unique code for each store-item pair. Otherwise the preparer joins the codes with a hyphen. Give each pair one POS row per complete Monday-starting week. Use `available` or `unavailable` for confirmed on-shelf status. Leave out rows with unknown status. The exports accept UTF-8 with or without BOM, mixed header case and spaces, blank rows, and dates in `YYYY-MM-DD`, `YYYY/MM/DD` or `MM/DD/YYYY` format. Quote correctly grouped numbers such as `"1,250"`.
+
+```sh
+uv run --locked retail-forecast prepare-weekly-inputs \
+  --pos examples/weekly-buy/pos-weekly.csv --stock examples/weekly-buy/stock.csv \
+  --open-pos examples/weekly-buy/open-pos.csv --item-master examples/weekly-buy/items.csv \
+  --availability examples/weekly-buy/availability.csv --output build-weekly-inputs
+```
+
+```text
+Prepared 18 store-item pairs across 3 stores for 2026-12-07.
+Coverage: 18 with stock counts. 18 with availability records.
+Open POs: 10 lines and 236 EA in, 9 receipt rows and 236 EA out.
+Wrote 7 planning CSVs to build-weekly-inputs.
+```
+
+The seven files are `sales.csv`, `stock.csv`, `receipts.csv`, `availability.csv`, `lead-times.csv`, `packs.csv` and `items.csv`. Receipts are summed only for the same item, store and actual ETA. Keep the original PO ledger for [follow-up](#find-open-pos-to-chase). For a review with no open POs, supply a header-only PO ledger to the preparer. Use `--no-open-receipts` in the plan in place of `--inbound`.
+
+### Plan with actual arrival dates
+
+The dated example can be replayed any time in historical mode. For a current batch, confirm the stock count excludes all still-open receipts. Run the same command with `--live --business-timezone America/Vancouver --live-availability build-weekly-inputs/availability.csv`, using your business timezone and actual review date.
+
+```sh
+uv run --locked retail-forecast run \
+  --weekly-sales build-weekly-inputs/sales.csv --inventory build-weekly-inputs/stock.csv \
+  --inbound build-weekly-inputs/receipts.csv --receipts-complete-as-of 2026-12-07 \
+  --sku-lead-times build-weekly-inputs/lead-times.csv --ordering-constraints build-weekly-inputs/packs.csv \
+  --planning-method buffered-mean --service-quantile 0.90 --holding-cost 0.08 --shortage-cost 1.50 \
+  --output build-weekly-review
+uv run --locked retail-forecast export-weekly-plan --snapshot build-weekly-review/snapshot.json \
+  --item-master build-weekly-inputs/items.csv --output build-weekly-review/weekly-plan.md
+```
+
+```text
+16 test orders to review in build-weekly-review/scenario_queue.csv.
+18 store-item rows. 66 EA due this week. 16 projected gaps to review.
+Wrote build-weekly-review/weekly-plan.md.
+```
+
+| Supplier | Store | Item number | Decision | Suggested cases | This week due (EA by date) | First gap date | First gap (EA) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| V-BEV | W02 | 000577 | Test order | 2 | 2026-12-09 (48) | 2026-12-07 | 4 |
+
+The handoff includes zero-order rows and holds. The dated projection spreads the weekly sales forecast evenly across seven days and credits receipts before sales on the due date. The first gap counts projected unmet sales in the first affected week, stopping at the next scheduled receipt if it arrives earlier. The projection uses current stock and open receipts. It leaves out the proposed order. Review gaps with the buyer and use the [live approval export](#build-and-export-the-live-plan) before ordering.
+
+The Markdown file includes the batch settings above the table. Choose a `.csv` filename for Excel and send the adjacent `.batch.txt` with it. Empty columns are omitted. Import supplier, store and item identifiers as Text to retain leading zeros.
 
 ## Test lead time and cost assumptions
 
@@ -106,7 +166,7 @@ Two historical orders from the review CSV. Lead times are in weeks and quantitie
 | DEMO01 | 001200 | 2 | 79 | 164 | 278 |
 | DEMO01 | 001201 | 1 | 15 | 15 | 60 |
 
-Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own cutoff. In the CSV, `Short in first shortage week (units)` is the first weekly gap in the full protection period. `Cumulative shortage before new order arrives (units)` adds the projected gaps through the week before the new order is due. Both use the weekly point forecast and saved receipts.
+Protection lasts through the lead time plus one review week. Each SKU counts open receipts before its own cutoff. In the CSV, `Short in first shortage week (units)` is the first weekly gap in the full protection period. With actual receipt dates, it stops at the next receipt if it arrives during that week and `First shortage date` shows the first affected day. `Cumulative shortage before new order arrives (units)` adds the projected gaps up to the day before the new order is due. Both use the weekly point forecast and saved receipts.
 
 Find `review_weeks`, `planning_policy` and `service_quantile` under `replenishment` in `run_audit.json`. Blank stock or shortage cells indicate an unavailable count or projection. The review CSV omits columns with no values and includes the batch ID and expiry for live runs. Filter out `On hold` rows when reviewing orders. Use the [checked approval export](#build-and-export-the-live-plan) for the final approval queue.
 
@@ -163,9 +223,9 @@ Prepare [dated stock and receipt files](#format-the-input-files). Use one stock 
 
 Pass the stock file with `--inventory` and the complete open ledger with `--inbound`. Use `--receipts-complete-as-of` to confirm the ledger includes all outstanding receipts at review. For zero outstanding receipts, replace `--inbound` and its file path with `--no-open-receipts` and keep `--receipts-complete-as-of`. An unattested ledger holds the order. An attested ledger needs a positive receipt row or the explicit zero confirmation. Reconcile extra rows in `stock_exclusions.csv`.
 
-Only inbound due strictly after review and strictly before the exclusive protection end reduces the suggested order. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
+Inbound due before the exclusive protection end reduces the suggested order. A `due_week` receipt must be due after the review Monday. An `expected_date` receipt may still be open on the review Monday. Both dates appear in the dashboard and API. The plan exposes later receipts in `inbound_after_protection`. Items omitted from the inventory file use the rounded-up prior four-week sales average as assumed on-hand, with zero inbound. The audit fingerprints the exact submitted sales, inventory, inbound and availability CSV bytes without storing their file paths.
 
-The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside the protection window, it repeats the current weekly point forecast, applies each saved receipt at the start of its due Monday, and flags shortages in weeks before a future arrival. The projection uses saved stock and receives no new proposed order. It can warn even when the aggregate position produces zero units to order. In a live run, any positive receipt for a SKU absent from the sales file holds the whole approval queue. Correct the code or reconcile and refresh the sales and receipt ledgers, then rerun. Receipts for known sales SKUs excluded from modeling are listed separately and do not cause that hold.
+The plan keeps `qualifying_receipts` and `later_receipts` as dated lists. Inside the protection window it repeats the current weekly point forecast and flags shortages before a future arrival. Weekly receipts are applied at the start of the due Monday. [Actual arrival dates](#plan-with-actual-arrival-dates) use a daily estimate. The projection uses saved stock and receives no new proposed order. It can warn even when the aggregate position produces zero units to order. In a live run, any positive receipt for a SKU absent from the sales file holds the whole approval queue. Correct the code or reconcile and refresh the sales and receipt ledgers, then rerun. Receipts for known sales SKUs excluded from modeling are listed separately and do not cause that hold.
 
 Run the [sample purchase plan](../README.md#build-a-sample-purchase-plan) to try dated stock and receipts. The review is December 30, 2024. With the default one-week lead, the January 6 receipt counts and the January 13 receipt falls at the exclusive cutoff. The indicative quantity is `max(0, target_stock - on_hand - on_order)`. The review flag appears after eight consecutive weeks without recorded sales and includes the last observed sale week.
 
@@ -348,7 +408,7 @@ In Excel, import the store, item and supplier columns as Text to keep leading ze
 
 ### Find open POs to chase
 
-Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. The dates are matched by Monday-starting week and shown as actual expected arrival dates.
+Run the [sample live build](#build-and-export-the-live-plan) to create `build-buyer/lead_time_plan.csv` and `build-buyer-inputs/open-pos.csv`. For your own batch, use its plan and original open PO ledger from the same review date. The lead time input must carry `StoreCode` and `ItemNo`. The ledger uses `StoreCode,ItemNo,PONumber,VendorCode,ExpectedDate,OpenEA`. You can also name the date column `ExpectedWeek`. Use ISO dates, `YYYY/MM/DD` or `MM/DD/YYYY`. A weekly plan matches the next receipt week. A plan with actual receipt dates matches the next receipt date. Both show the original ETA from the PO ledger.
 
 ```sh
 uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_time_plan.csv \
@@ -358,9 +418,10 @@ uv run --locked retail-forecast export-po-followup --shortages build-buyer/lead_
 ```text
 2 PO lines to chase. 1 shortage without a matching PO.
 Wrote build-buyer/po-followup.csv.
+Wrote build-buyer/po-followup.batch.txt.
 ```
 
-The list shows the first gap before a new order is due. It links the next booked receipt week to open PO lines for the exact store and item. The CSV opens with batch details followed by a blank line. For import, use the row after the blank line as the header. In the December 7, 2026 example, the table starts on line 11 and contains these rows.
+The list shows the first gap before a new order is due. The CSV starts with its column headers. Keep the `.batch.txt` next to the CSV for the review date, units and source files. In the December 7, 2026 example, the table contains these rows.
 
 ```csv
 Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
@@ -370,6 +431,18 @@ DEMO-PACK,CAFE01,001200,Chase PO,2026-12-07,,PO00082,2026-12-14,24
 ```
 
 The shortage quantity appears on the first row for each store and item. Each matching PO keeps its own open quantity. **Check PO ledger** means the plan and the supplied ledger need to be checked together. The same export with a `.md` suffix writes the table for review notes.
+
+To chase the Wednesday receipt in the [dated example](#plan-with-actual-arrival-dates), run this after building its plan.
+
+```sh
+uv run --locked retail-forecast export-po-followup --shortages build-weekly-review/lead_time_plan.csv \
+  --open-pos examples/weekly-buy/open-pos.csv --output build-weekly-review/po-followup.csv
+```
+
+```csv
+Supplier,Store,Item number,Action,First shortage week,Shortage (EA),PO number,Expected arrival,Open (EA)
+V-BEV,W02,000577,Chase PO,2026-12-07,4,001799,2026-12-09,48
+```
 
 ### Why a copied snapshot cannot be exported
 

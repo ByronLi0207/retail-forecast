@@ -1,7 +1,7 @@
 """Check that a batch's files agree with each other and with its API responses."""
 
 import argparse
-from datetime import date
+from datetime import date, timedelta
 import json
 import math
 from pathlib import Path
@@ -206,7 +206,10 @@ def main(directory: Path) -> None:
         later = item["later_receipts"]
         assert sum(row["units"] for row in eligible) == item["on_order"]
         assert sum(row["units"] for row in later) == item["inbound_after_protection"]
-        assert all(review_week < row["due_week"] < cutoff and row["units"] > 0 for row in eligible)
+        calendar_receipts = summary.get("calendar_receipts", False)
+        assert all(review_week <= row["due_week"] < cutoff and row["units"] > 0 for row in eligible)
+        if not calendar_receipts:
+            assert all(review_week < row["due_week"] for row in eligible)
         assert all(row["due_week"] >= cutoff and row["units"] > 0 for row in later)
         last_arrival = max((row["due_week"] for row in eligible + later), default=review_week)
         pre_arrival = item["pre_arrival_shortage_weeks"]
@@ -216,7 +219,10 @@ def main(directory: Path) -> None:
             assert not pre_arrival and all(item[column] is None for column in RECEIPT_RISK_COLUMNS)
         else:
             assert item["inventory_source"] == "provided" and review_week <= first < cutoff
-            receipt = min((row["due_week"] for row in eligible + later if row["due_week"] > first), default=None)
+            gap_date = item["first_shortage_date"] if calendar_receipts else first
+            day = date.fromisoformat(gap_date)
+            assert (day - timedelta(days=day.weekday())).isoformat() == first
+            receipt = min((row["due_week"] for row in eligible + later if row["due_week"] > gap_date), default=None)
             assert item["next_receipt_week"] == receipt
             assert type(item["shortage_units"]) is int and item["shortage_units"] > 0
             if receipt is None:

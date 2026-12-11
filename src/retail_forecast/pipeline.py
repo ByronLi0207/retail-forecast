@@ -19,7 +19,7 @@ from .approval import (
 )
 from .dashboard import write_dashboard
 from .data import (
-    _finish_csv, _validate_csv_column,
+    MAX_INBOUND_UNITS, _finish_csv, _validate_csv_column,
     prepare_data, prepare_weekly_sales, read_activity_dispositions, read_availability, read_inbound, read_inventory,
     read_ordering_constraints, read_sku_lead_times, read_weekly_availability, read_weekly_sales, read_workbook,
 )
@@ -132,13 +132,21 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
     stock = stock.loc[stock["sku"].isin(modeled)].copy()
     stock = stock.assign(on_order=0, inbound_after_protection=0)
     if inbound is not None:
-        _validate_csv_column(
-            inbound["due_week"], inbound["due_week"].le(origin),
-            f"Open receipts must be due after the forecast review on {origin.date().isoformat()}. "
-            "Reconcile arrivals due on or before that Monday.",
-        )
-        _finish_csv(inbound)
-        excluded.append(_unmatched_stock(inbound, modeled, reasons, "inbound", "due_week"))
+        if "expected_date" in inbound:
+            column = "expected_date"
+            _validate_csv_column(
+                inbound[column], inbound[column].lt(origin),
+                f"Reconcile past-due open receipts before the Monday stock review, {origin.date().isoformat()}. "
+                "Supply the confirmed future date for any PO still open.",
+            )
+        else:
+            column = "due_week"
+            _validate_csv_column(
+                inbound[column], inbound[column].le(origin),
+                f"Open receipts must be due after the forecast review on {origin.date().isoformat()}. "
+                "Reconcile arrivals due on or before that Monday.",
+            )
+        excluded.append(_unmatched_stock(inbound, modeled, reasons, "inbound", column))
         audit["inbound_rows"] = len(inbound)
         inbound = inbound.loc[inbound["sku"].isin(modeled)]
         no_stock = sorted(set(inbound["sku"]) - set(stock["sku"]))
@@ -147,8 +155,14 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
         cutoff = (
             pd.to_datetime(inbound["sku"].map(protection_ends)) if protection_ends is not None else close
         )
-        qualifies = inbound["due_week"].lt(cutoff)
+        qualifies = inbound[column].lt(cutoff)
         eligible = inbound.loc[qualifies].groupby("sku", observed=True)["units"].sum()
+        if column == "expected_date":
+            over_limit = eligible.index[eligible.gt(MAX_INBOUND_UNITS)]
+            _validate_csv_column(
+                inbound["units"], qualifies & inbound["sku"].isin(over_limit),
+                f"Open units inside the protection window exceed {MAX_INBOUND_UNITS:,} for this SKU. Check the ledger.",
+            )
         later = inbound.loc[~qualifies].groupby("sku", observed=True)["units"].sum()
         stock["on_order"] = stock["sku"].map(eligible).fillna(0).astype(int)
         stock["inbound_after_protection"] = stock["sku"].map(later).fillna(0).astype(int)
@@ -156,7 +170,8 @@ def _stock_inputs(prepared, stock, inbound, lead_weeks, no_open_receipts, receip
             eligible_inbound_units=int(eligible.sum()),
             inbound_units_after_protection=int(later.sum()),
         )
-        dated = inbound.loc[inbound["units"].gt(0), ["sku", "due_week", "units"]].sort_values("due_week")
+        dated = inbound.loc[inbound["units"].gt(0), ["sku", column, "units"]].sort_values(column)
+        dated = dated.rename(columns={column: "due_week"})
         dated["due_week"] = dated["due_week"].dt.strftime("%Y-%m-%d")
         schedules = {
             sku: group[["due_week", "units"]].to_dict("records")
@@ -198,33 +213,47 @@ def _recent_availability(sales, evidence):
     return available.groupby("sku", observed=True).size().to_dict()
 
 
-def _receipt_timing(receipts, review_week, protection_end, on_hand, point, new_order_due=None):
+def _receipt_timing(receipts, review_week, protection_end, on_hand, point, new_order_due=None, *, calendar_dates=False):
     qualifying = [receipt for receipt in receipts if receipt["due_week"] < protection_end]
     later = [receipt for receipt in receipts if receipt["due_week"] >= protection_end]
     shortage_weeks = []
-    first_shortage_week = next_receipt_week = shortage_units = receipt_risk = None
+    first_shortage_date = first_shortage_week = next_receipt_week = shortage_units = receipt_risk = None
     short_before_new_order = None
     if on_hand is not None:
+        days = 1 if calendar_dates else 7
+        # On the daily grid, work in sevenths of a unit so adding a receipt
+        # and subtracting seven equal daily demands uses the full weekly point.
+        scale = 7 if calendar_dates else 1
+        available_units = on_hand * scale
         short_before_new_order = 0
         arrivals = {receipt["due_week"]: receipt["units"] for receipt in qualifying}
-        next_week = date.fromisoformat(review_week)
+        day = date.fromisoformat(review_week)
         last_arrival = receipts[-1]["due_week"] if receipts else None
-        while (week := next_week.isoformat()) < protection_end:
-            available = on_hand + arrivals.get(week, 0)
-            if available < point:
-                if new_order_due is not None and week < new_order_due:
-                    short_before_new_order += point - available
-                if last_arrival is not None and week < last_arrival:
+        first_gap = 0
+        while (day_iso := day.isoformat()) < protection_end:
+            available_units += arrivals.get(day_iso, 0) * scale
+            if available_units < point:
+                gap = point - available_units
+                week = (day - timedelta(days=day.weekday())).isoformat()
+                if new_order_due is not None and day_iso < new_order_due:
+                    short_before_new_order += gap
+                if last_arrival is not None and day_iso < last_arrival and (
+                    not shortage_weeks or shortage_weeks[-1] != week
+                ):
                     shortage_weeks.append(week)
                 if first_shortage_week is None:
+                    first_shortage_date = day_iso
                     first_shortage_week = week
-                    shortage_units = math.ceil(point - available)
                     next_receipt_week = next(
-                        (receipt["due_week"] for receipt in receipts if receipt["due_week"] > week), None,
+                        (receipt["due_week"] for receipt in receipts if receipt["due_week"] > day_iso), None,
                     )
                     receipt_risk = "shortage_before_receipt" if next_receipt_week else "shortage_no_receipt"
-            on_hand = max(0, available - point)
-            next_week += timedelta(weeks=1)
+                if week == first_shortage_week and (next_receipt_week is None or day_iso < next_receipt_week):
+                    first_gap += gap
+            available_units = max(0, available_units - point)
+            day += timedelta(days=days)
+        if first_shortage_week is not None:
+            shortage_units = math.ceil(first_gap / scale)
     timing = {
         "qualifying_receipts": qualifying,
         "later_receipts": later,
@@ -236,14 +265,16 @@ def _receipt_timing(receipts, review_week, protection_end, on_hand, point, new_o
     }
     if new_order_due is not None:
         timing["short_before_new_order_units"] = (
-            math.ceil(short_before_new_order) if short_before_new_order is not None else None
+            math.ceil(short_before_new_order / scale) if short_before_new_order is not None else None
         )
+    if calendar_dates:
+        timing["first_shortage_date"] = first_shortage_date
     return timing
 
 
 def _attach_review(
     prepared, forecast, inventory, stock, stock_audit, schedules, run_mode, recent_availability, dispositions,
-    protection_ends=None,
+    protection_ends=None, *, calendar_dates=False,
 ):
     panel = prepared.panel
     trailing = panel.groupby("sku", sort=False)["zero_sales_run_weeks"].last()
@@ -295,6 +326,7 @@ def _attach_review(
                 getattr(row, "protection_end_exclusive", stock_audit["protection_end_exclusive"]),
                 row.on_hand if row.inventory_source == "provided" else None, evidence.at[row.sku, "point"],
                 getattr(row, "new_order_due_week", None),
+                calendar_dates=calendar_dates,
             )
             for row in plan.itertuples(index=False)
         ],
@@ -423,14 +455,16 @@ def run_pipeline(
         raise ValueError("Supply either an inbound ledger or --no-open-receipts.")
     if receipts_complete_as_of is not None and inbound_path is None and not no_open_receipts:
         raise ValueError("Receipt completeness as-of requires --inbound or --no-open-receipts.")
-    provided = read_inventory(inventory_path, retain_locations=True, common_dates=mixed_leads) if inventory_path else None
     inbound = read_inbound(inbound_path, retain_locations=True, common_dates=mixed_leads) if inbound_path else None
-    availability = read_availability(availability_path, common_dates=mixed_leads) if availability_path else None
+    calendar_dates = inbound is not None and "expected_date" in inbound
+    common_dates = mixed_leads or calendar_dates
+    provided = read_inventory(inventory_path, retain_locations=True, common_dates=common_dates) if inventory_path else None
+    availability = read_availability(availability_path, common_dates=common_dates) if availability_path else None
     live_availability = (
-        read_weekly_availability(live_availability_path, common_dates=mixed_leads) if live_availability_path else None
+        read_weekly_availability(live_availability_path, common_dates=common_dates) if live_availability_path else None
     )
     dispositions = (
-        read_activity_dispositions(activity_dispositions_path, common_dates=mixed_leads) if activity_dispositions_path else None
+        read_activity_dispositions(activity_dispositions_path, common_dates=common_dates) if activity_dispositions_path else None
     )
     lead_times = read_sku_lead_times(sku_lead_times_path) if mixed_leads else None
     constraints = (
@@ -450,7 +484,7 @@ def run_pipeline(
         "availability": availability,
     }
     if weekly_sales_path is not None:
-        weekly = read_weekly_sales(weekly_sales_path, common_dates=mixed_leads)
+        weekly = read_weekly_sales(weekly_sales_path, common_dates=common_dates)
         recent_availability = _recent_availability(weekly, live_availability)
         prepared = prepare_weekly_sales(weekly, **options)
         source = {"dataset_url": None}
@@ -524,12 +558,24 @@ def run_pipeline(
             plan = _attach_review(
                 prepared, forecast, inventory, stock, stock_audit, schedules,
                 settings.run_mode, recent_availability, dispositions,
-                protection_ends,
+                protection_ends, calendar_dates=calendar_dates,
             )
             payload = _make_payload(
                 prepared, forecast, inventory, plan, stock_audit, settings.run_mode, timing,
                 custom_sales=weekly_sales_path is not None,
             )
+            if calendar_dates:
+                next_monday = (forecast_week + timedelta(weeks=1)).isoformat()
+                other_arrivals = unmatched.loc[
+                    unmatched["source"].eq("inbound") & unmatched["week"].lt(next_monday) & unmatched["units"].gt(0)
+                ]
+                payload["summary"].update(
+                    calendar_receipts=True, receipt_input=inbound_path.name,
+                    unmodeled_receipts_this_week={
+                        sku: dict(zip(rows["week"], rows["units"].map(int)))
+                        for sku, rows in other_arrivals.groupby("sku", observed=True)
+                    },
+                )
             ready = _queue(plan, "order_ready_quantity", forecast_week.isoformat())
             ready["approval_expires_at"] = timing["approval_expires_at"]
             ready["run_id"] = timing["run_id"]

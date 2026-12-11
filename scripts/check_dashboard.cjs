@@ -186,6 +186,23 @@ async function checkDashboard(browser, file) {
         assert.equal(await page.locator("#inbound-rule").textContent(), cutoff);
       }
     }
+    if (snapshot.summary.calendar_receipts) {
+      assert.match(cutoff, /from the .* review onward/);
+      const firstWeek = snapshot.skus.find(item => item.qualifying_receipts.some(receipt =>
+        (new Date(receipt.due_week) - new Date(snapshot.summary.forecast_week)) / 86400000 < 7));
+      if (firstWeek) {
+        await search.clear();
+        await picker.selectOption(firstWeek.sku);
+        const formatter = new Intl.DateTimeFormat("en-GB", {
+          day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+        });
+        const listed = await page.locator("#qualifying-receipts").textContent();
+        for (const receipt of firstWeek.qualifying_receipts) {
+          assert.ok(listed.includes(`${formatter.format(new Date(receipt.due_week))} (${displayQuantity(receipt.units)}`));
+        }
+        await picker.selectOption(sku);
+      }
+    }
 
     const onHand = page.getByRole("textbox", { name: "On hand (units)" });
     const inbound = page.getByRole("textbox", { name: "Inbound (units)" });

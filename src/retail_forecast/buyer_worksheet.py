@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from .data import _unit_counts, _validate_csv_column, read_csv_fields
-from .handoff import write_handoff
+from .handoff import batch_note_path, write_handoff
 
 
 MASTER_FIELDS = ("sku", "storecode", "itemno", "vendorcode", "unitspercase")
@@ -28,10 +28,6 @@ def _read_item_master(path):
     _validate_csv_column(frame["unitspercase"], packs.eq(0), "Use at least one unit per case.")
     frame["unitspercase"] = packs
     return frame
-
-
-def batch_note_path(worksheet: Path) -> Path:
-    return worksheet.with_suffix(".batch.txt")
 
 
 def _batch_details(summary):

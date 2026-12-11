@@ -95,7 +95,7 @@ def _description(value: str) -> str:
 
 def read_csv_fields(
     path: Path, fields: tuple[str, ...], label: str, *, optional_fields: tuple[str, ...] = (),
-    preserve_sku: bool = False, compact_headers: bool = False,
+    preserve_sku: bool = False, compact_headers: bool = False, skip_empty_records: bool = False,
 ) -> pd.DataFrame:
     """Read the declared columns and keep physical line locations for validation."""
     content = path.read_bytes()
@@ -125,6 +125,8 @@ def read_csv_fields(
         except csv.Error as exc:
             raise ValueError(f"{location}, line {line}: invalid CSV record ({exc}).") from exc
         if not row or (len(row) == 1 and not decoded[start:source.tell()].strip()):
+            continue
+        if skip_empty_records and not any(value.strip() for value in row):
             continue
         if header is None:
             header_line = line
@@ -266,12 +268,30 @@ def read_inventory(path: Path, *, retain_locations: bool = False, common_dates: 
 
 
 def read_inbound(path: Path, *, retain_locations: bool = False, common_dates: bool = False) -> pd.DataFrame:
-    frame = read_csv_fields(path, ("sku", "due_week", "units"), "Inbound")
-    frame = frame.assign(due_week=_monday_dates(frame["due_week"], common_dates=common_dates), units=_unit_counts(frame["units"]))
-    _validate_csv_column(
-        frame["due_week"], frame.duplicated(["sku", "due_week"]),
-        "Inbound CSV needs one row per SKU and due week. Sum receipts due in the same week.",
+    frame = read_csv_fields(
+        path, ("sku", "units"), "Inbound", optional_fields=("due_week", "expected_date", "expecteddate"),
+        compact_headers=True, skip_empty_records=True,
     )
+    date_columns = [name for name in ("due_week", "expected_date", "expecteddate") if name in frame]
+    if len(date_columns) != 1:
+        location, _ = frame.attrs["_csv_context"]
+        line = frame.attrs["_csv_header_line"]
+        raise ValueError(f"{location}, line {line}, column 'due_week': supply either due_week or expected_date.")
+    column = date_columns[0]
+    if column != "due_week":
+        dates = _calendar_dates(frame[column], common_dates=True)
+        _validate_csv_column(frame[column], dates.isna(), "Use YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY.")
+        duplicate_hint = "Use one row per SKU and expected date. Sum receipts due on the same date."
+    else:
+        dates = _monday_dates(frame[column], common_dates=common_dates)
+        duplicate_hint = "Inbound CSV needs one row per SKU and due week. Sum receipts due in the same week."
+    frame[column] = dates
+    frame["units"] = _unit_counts(frame["units"])
+    _validate_csv_column(
+        frame[column], frame.duplicated(["sku", column]), duplicate_hint,
+    )
+    if column == "expecteddate":
+        frame = frame.rename(columns={column: "expected_date"})
     return frame if retain_locations else _finish_csv(frame)
 
 

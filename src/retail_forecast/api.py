@@ -7,7 +7,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-from shutil import copy2
 from tempfile import TemporaryDirectory
 from typing import List, Literal, Optional, TextIO
 
@@ -45,6 +44,11 @@ class SnapshotMetadata(BaseModel):
     run_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     unreconciled_receipt_count: int = Field(default=0, ge=0)
     sku_lead_times: bool = Field(default=False, exclude_if=lambda value: not value)
+    calendar_receipts: bool = Field(default=False, exclude_if=lambda value: not value)
+    receipt_input: Optional[str] = Field(default=None, exclude=True)
+    unmodeled_receipts_this_week: dict[str, dict[str, int]] = Field(default_factory=dict, exclude=True)
+    holding_cost: Optional[float] = Field(default=None, exclude=True)
+    shortage_cost: Optional[float] = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def validate_protection_end(self):
@@ -83,9 +87,8 @@ class DatedReceipt(BaseModel):
     @field_validator("due_week")
     @classmethod
     def validate_due_week(cls, value):
-        monday = date.fromisoformat(value)
-        if monday.weekday() != 0 or monday.isoformat() != value:
-            raise ValueError("Receipt weeks must use Monday dates in YYYY-MM-DD format.")
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError("Receipt dates must use YYYY-MM-DD format.")
         return value
 
 
@@ -144,6 +147,7 @@ class Plan(Product):
     pre_arrival_shortage_weeks: list[str] = Field(default_factory=list)
     # The stored fields are for the approval CSV.
     first_shortage_week: Optional[str] = Field(default=None, exclude=True)
+    first_shortage_date: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
     next_receipt_week: Optional[str] = Field(default=None, exclude=True)
     shortage_units: Optional[int] = Field(default=None, gt=0, exclude=True)
     receipt_risk: Optional[Literal["shortage_before_receipt", "shortage_no_receipt"]] = Field(default=None, exclude=True)
@@ -205,11 +209,14 @@ def _validate_stored_plan(item, fields, *, legacy: bool) -> Plan:
             raise ValueError("Snapshot confirms zero receipts but contains inbound stock.")
         if plan.run_mode == "live" or "qualifying_receipts" in item or "later_receipts" in item:
             dates = [receipt.due_week for receipt in [*plan.qualifying_receipts, *plan.later_receipts]]
+            calendar_receipts = fields.get("calendar_receipts", False)
             if (
                 dates != sorted(set(dates))
+                or (not calendar_receipts and any(date.fromisoformat(due).weekday() for due in dates))
                 or sum(receipt.units for receipt in plan.qualifying_receipts) != plan.on_order
                 or sum(receipt.units for receipt in plan.later_receipts) != plan.inbound_after_protection
-                or any(not plan.forecast_week < receipt.due_week < plan.protection_end_exclusive
+                or any(not plan.forecast_week <= receipt.due_week < plan.protection_end_exclusive
+                       or (not calendar_receipts and receipt.due_week == plan.forecast_week)
                        for receipt in plan.qualifying_receipts)
                 or any(receipt.due_week < plan.protection_end_exclusive for receipt in plan.later_receipts)
             ):
@@ -288,22 +295,6 @@ def _write_approval_rows(stream, summary, products):
     )
 
 
-def _replace_worksheet_and_note(staged, output, staged_note, note):
-    # Leave the previous CSV in place if the note cannot be replaced.
-    previous_note = staged_note.with_name("previous-batch.txt")
-    if note.is_symlink() or note.exists():
-        copy2(note, previous_note, follow_symlinks=False)
-    staged_note.replace(note)
-    try:
-        staged.replace(output)
-    except OSError:
-        if previous_note.is_symlink() or previous_note.exists():
-            previous_note.replace(note)
-        else:
-            note.unlink()
-        raise
-
-
 def write_approval_export(
     snapshot_path: Path, stream: TextIO, *, active_output: Path | None = None, output: Path | None = None,
     item_master: Path | None = None,
@@ -358,7 +349,7 @@ def write_approval_export(
     note = None
     if item_master is not None:
         from .buyer_worksheet import batch_note_path, write_buyer_batch_note, write_buyer_worksheet
-        from .handoff import handoff_format
+        from .handoff import handoff_format, replace_handoff_and_note
 
         master_path = item_master.resolve()
         if destination == master_path:
@@ -394,7 +385,7 @@ def write_approval_export(
             if note is None:
                 staged.replace(output)
             else:
-                _replace_worksheet_and_note(staged, output, staged_note, note)
+                replace_handoff_and_note(staged, output, staged_note, note)
     return count
 
 
@@ -455,6 +446,7 @@ def create_app(snapshot_path: Path) -> FastAPI:
             elif _current_generation(generation.parent.parent) != generation:
                 result.update(held_order(*product.hold_reasons, "superseded_snapshot"))
         if on_hand is not None and on_order is not None:
+            result.pop("first_shortage_date", None)
             raw_quantity = order_quantity(product.target_stock, on_hand, on_order)
             if product.raw_order_quantity is not None:
                 result["raw_order_quantity"] = raw_quantity

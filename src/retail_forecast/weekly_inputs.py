@@ -1,0 +1,228 @@
+"""Turn five retail exports into the inputs for one weekly buying run."""
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from shutil import copy2
+from tempfile import TemporaryDirectory
+
+from filelock import SoftFileLock
+import pandas as pd
+
+from .data import MAX_ON_HAND_UNITS, _calendar_dates, _monday_dates, _unit_counts, _validate_csv_column, read_csv_fields
+
+
+KEYS = ["storecode", "itemno"]
+KEY_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
+KEY_HINT = "Use 1 to 40 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit."
+
+
+@dataclass(frozen=True)
+class WeeklyInputs:
+    review_week: date
+    store_count: int
+    item_count: int
+    stock_count: int
+    availability_count: int
+    po_line_count: int
+    receipt_row_count: int
+    open_units: int
+    receipt_units: int
+
+
+def _read_export(path, fields, label, *, extra_keys=(), optional_fields=()):
+    keys = (*KEYS, *extra_keys)
+    frame = read_csv_fields(
+        path, (*keys, *fields), label, optional_fields=optional_fields,
+        preserve_sku=True, compact_headers=True, skip_empty_records=True,
+    )
+    for field in keys:
+        values = frame[field].str.strip()
+        hint = KEY_HINT
+        pattern = KEY_PATTERN
+        if field == "ponumber":
+            pattern = r"[^\W_][^\r\n]*"
+            hint = "Use an original PO number on one line, beginning with a letter or digit."
+        _validate_csv_column(frame[field], ~values.str.fullmatch(pattern), hint)
+        frame[field] = values
+    return frame
+
+
+def _export_counts(values):
+    return _unit_counts(values.str.strip().str.replace(r"\.0+$", "", regex=True))
+
+
+def _missing_rows(frame, column, message):
+    location, _ = frame.attrs["_csv_context"]
+    line = frame.attrs["_csv_header_line"]
+    raise ValueError(f"{location}, line {line}, column {column!r}: {message}")
+
+
+def _attach_sku(frame, items, message):
+    wanted = pd.MultiIndex.from_frame(frame[KEYS])
+    values = items.reindex(wanted)
+    _validate_csv_column(frame["itemno"], pd.Series(values.isna().to_numpy(), index=frame.index), message)
+    frame["sku"] = values.to_numpy()
+
+
+def _read_master(path):
+    master = _read_export(path, ("unitspercase", "minimumorderea", "leadweeks"), "Item master",
+                          extra_keys=("vendorcode",), optional_fields=("sku",))
+    duplicate = master[KEYS].apply(lambda column: column.str.upper()).duplicated()
+    _validate_csv_column(master["itemno"], duplicate, "Use one item master row per store and item.")
+    if "source_sku" in master:
+        sku = master["source_sku"]
+        _validate_csv_column(master["sku"], sku.str.upper().duplicated(), "Use a different SKU for each store and item.")
+    else:
+        sku = master["storecode"] + "-" + master["itemno"]
+        _validate_csv_column(master["itemno"], ~sku.str.fullmatch(KEY_PATTERN) | sku.str.upper().duplicated(),
+                             "Add a SKU column with a unique code of up to 40 characters for each store and item.")
+    master["sku"] = sku
+    pack = _export_counts(master["unitspercase"])
+    _validate_csv_column(master["unitspercase"], pack.eq(0), "Use at least one EA per case.")
+    lead = _export_counts(master["leadweeks"])
+    _validate_csv_column(master["leadweeks"], ~lead.between(1, 4), "Use a whole lead time from one to four weeks.")
+    return master.assign(unitspercase=pack, leadweeks=lead, minimumorderea=_export_counts(master["minimumorderea"]))
+
+
+def _read_pos(path, items):
+    sales = _read_export(path, ("weekstart", "netsalesea"), "POS weekly sales")
+    if sales.empty:
+        _missing_rows(sales, "weekstart", "Add weekly POS records.")
+    _attach_sku(sales, items, "Add this StoreCode and ItemNo to the item master or correct the POS keys.")
+    sales["weekstart"] = _monday_dates(sales["weekstart"], common_dates=True)
+    sales["netsalesea"] = _export_counts(sales["netsalesea"])
+    _validate_csv_column(sales["weekstart"], sales.duplicated(["sku", "weekstart"]),
+                         "Combine POS lines to one sales count per store, item and Monday.")
+    weeks = pd.date_range(sales["weekstart"].min(), sales["weekstart"].max(), freq="W-MON")
+    counts = sales.groupby("sku")["weekstart"].size()
+    missing = counts[counts.lt(len(weeks))]
+    if not missing.empty:
+        sku = missing.index[0]
+        rows = sales["sku"].eq(sku)
+        week = weeks.difference(sales.loc[rows, "weekstart"])[0].date()
+        _validate_csv_column(sales["weekstart"], rows,
+                             f"Add a sales row for {sku} for Monday {week}. Use 0 only for a week with no sales.")
+    return sales, weeks[-1].date() + timedelta(weeks=1)
+
+
+def _read_stock(path, sold, review):
+    stock = _read_export(path, ("asof", "onhandea"), "Stock on hand")
+    _attach_sku(stock, sold, "Use a store and item present in the weekly POS export.")
+    dates = _monday_dates(stock["asof"], common_dates=True)
+    _validate_csv_column(stock["asof"], dates.ne(pd.Timestamp(review)), f"Supply opening stock for Monday {review}.")
+    _validate_csv_column(stock["itemno"], stock.duplicated(KEYS), "Use one stock count per store and item.")
+    return stock.assign(asof=dates, onhandea=_export_counts(stock["onhandea"]))
+
+
+def _read_availability(path, sold, sales):
+    availability = _read_export(path, ("weekstart", "status"), "On-shelf availability")
+    _attach_sku(availability, sold, "Use a store and item present in the weekly POS export.")
+    dates = _monday_dates(availability["weekstart"], common_dates=True)
+    _validate_csv_column(availability["weekstart"], ~dates.between(sales["weekstart"].min(), sales["weekstart"].max()),
+                         "Use a Monday covered by the weekly POS export.")
+    statuses = availability["status"].str.strip().str.lower()
+    _validate_csv_column(availability["status"], ~statuses.isin(("available", "unavailable")),
+                         "Use available or unavailable, or omit the row if the status is unknown.")
+    availability["weekstart"] = dates
+    _validate_csv_column(availability["weekstart"], availability.duplicated(["sku", "weekstart"]),
+                         "Use one status per store, item and Monday.")
+    return availability.assign(status=statuses)
+
+
+def _read_receipts(path, sold, stock, review):
+    source = _read_export(path, ("expecteddate", "openea"), "Open PO ledger", extra_keys=("ponumber", "vendorcode"))
+    counts = _export_counts(source["openea"])
+    dates = _calendar_dates(source["expecteddate"], common_dates=True)
+    _validate_csv_column(source["expecteddate"], dates.isna(), "Use YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY for the ETA.")
+    open_lines = counts.gt(0)
+    _validate_csv_column(source["expecteddate"], open_lines & dates.lt(pd.Timestamp(review)),
+                         f"Reconcile open receipts already due before {review} with Monday opening stock.")
+    keys = pd.MultiIndex.from_frame(source[KEYS])
+    skus = sold.reindex(keys)
+    with_stock = skus.isin(stock["sku"]).to_numpy()
+    _validate_csv_column(source["itemno"], open_lines & ~with_stock,
+                         "Add this store and item to weekly POS, the item master and Monday stock before planning its PO.")
+    lines = pd.DataFrame({
+        "sku": skus.to_numpy(), "expected_date": dates, "units": counts,
+    }).loc[open_lines]
+    aggregated_units = lines.groupby(["sku", "expected_date"])["units"]
+    too_large = aggregated_units.transform("sum").gt(MAX_ON_HAND_UNITS).reindex(source.index, fill_value=False)
+    _validate_csv_column(source["openea"], too_large,
+                         "Confirm the open quantities. The total for one item and ETA must fit in nine digits.")
+    return lines, aggregated_units.sum().reset_index()
+
+
+def _publish_inputs(output, files, source_paths):
+    output = output.resolve()
+    sources = {path.resolve() for path in source_paths}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    lock = output.parent / f".{output.name}.prepare.lock"
+    with SoftFileLock(lock, timeout=240):
+        for name in files:
+            destination = output / name
+            if destination.resolve() in sources or destination.is_dir():
+                raise ValueError(f"{destination}: Choose an output folder separate from the raw exports.")
+        with TemporaryDirectory(prefix=".weekly-inputs-", dir=output.parent) as temporary:
+            staged = Path(temporary)
+            for name, frame in files.items():
+                frame.to_csv(staged / name, index=False, encoding="utf-8-sig", date_format="%Y-%m-%d")
+
+            if not output.exists():
+                staged.replace(output)
+                return
+            previous = staged / "previous"
+            previous.mkdir()
+            for name in files:
+                target = output / name
+                if target.exists() or target.is_symlink():
+                    copy2(target, previous / name, follow_symlinks=False)
+            replaced = []
+            try:
+                for name in files:
+                    (staged / name).replace(output / name)
+                    replaced.append(name)
+            except OSError:
+                for name in replaced:
+                    backup = previous / name
+                    if backup.exists() or backup.is_symlink():
+                        backup.replace(output / name)
+                    else:
+                        (output / name).unlink()
+                raise
+
+
+def prepare_weekly_inputs(
+    pos_path: Path, stock_path: Path, po_path: Path, item_path: Path, availability_path: Path, output: Path,
+) -> WeeklyInputs:
+    """Prepare the planning batch and reconcile positive open purchase order lines."""
+    master = _read_master(item_path)
+    sales, review = _read_pos(pos_path, master.set_index(KEYS)["sku"])
+    master = master.loc[master["sku"].isin(sales["sku"])]
+    sold = master.set_index(KEYS)["sku"]
+    stock = _read_stock(stock_path, sold, review)
+    availability = _read_availability(availability_path, sold, sales)
+    lines, receipts = _read_receipts(po_path, sold, stock, review)
+    identifiers = {"storecode": "StoreCode", "itemno": "ItemNo", "vendorcode": "VendorCode"}
+    files = {
+        "sales.csv": sales[["sku", "weekstart", "netsalesea"]].rename(columns={"weekstart": "week", "netsalesea": "units"}),
+        "stock.csv": stock[["sku", "asof", "onhandea", *KEYS]].rename(columns={
+            "asof": "as_of", "onhandea": "on_hand", **identifiers,
+        }),
+        "receipts.csv": receipts,
+        "availability.csv": availability[["sku", "weekstart", "status"]].rename(columns={"weekstart": "week"}),
+        "lead-times.csv": master[["sku", "leadweeks", *KEYS, "vendorcode"]].rename(columns={
+            "leadweeks": "lead_weeks", **identifiers,
+        }),
+        "packs.csv": master[["sku", "unitspercase", "minimumorderea"]].rename(columns={
+            "unitspercase": "pack_size", "minimumorderea": "minimum_order_quantity",
+        }),
+        "items.csv": master[["sku", *KEYS, "vendorcode", "unitspercase"]].rename(columns={
+            "sku": "SKU", "unitspercase": "UnitsPerCase", **identifiers,
+        }),
+    }
+    _publish_inputs(output, files, (pos_path, stock_path, po_path, item_path, availability_path))
+    return WeeklyInputs(
+        review, int(master["storecode"].nunique()), len(master), len(stock), int(availability["sku"].nunique()),
+        len(lines), len(receipts), int(lines["units"].sum()), int(receipts["units"].sum()),
+    )

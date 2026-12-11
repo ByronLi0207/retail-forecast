@@ -59,6 +59,8 @@ def write_lead_time_plan(directory, plan, lead_times, summary):
         "batch_id": "Batch ID",
         "approval_expiry": "Approval expires (UTC)",
     }
+    if "first_shortage_date" in report:
+        columns["first_shortage_date"] = "First shortage date"
     report = report[list(columns)].rename(columns=columns)
     populated = (report.notna() & report.ne("")).any()
     report.loc[:, populated].to_csv(directory / LEAD_TIME_PLAN_CSV, index=False, encoding="utf-8-sig")

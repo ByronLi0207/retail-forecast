@@ -1,0 +1,170 @@
+import csv
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from retail_forecast.cli import main
+from retail_forecast.weekly_inputs import prepare_weekly_inputs
+
+
+@pytest.fixture
+def exports(tmp_path):
+    sources = {
+        "pos.csv": (
+            "\n store code , Item No , WEEK START , Net Sales EA \n"
+            'North-01,000418,11/23/2026,"1,250.00"\n'
+            "  , , ,  \nNorth-01,000418,2026-11-30,1200\n"
+            "North-02,000577,2026/11/23,0\n"
+            "North-02,000577,2026-11-30,20\n"
+        ),
+        "stock.csv": (
+            "StoreCode,ItemNo,AsOf,OnHandEA\n"
+            'North-01,000418,2026-12-07,"1,250"\n'
+            "North-02,000577,12/7/2026,2\n"
+        ),
+        "open-pos.csv": (
+            "StoreCode,ItemNo,PONumber,VendorCode,Expected Date,Open EA\n"
+            'North-01,000418,001781,V-Dry,12/9/2026,"1,250.0"\n'
+            "North-01,000418,001780,V-Dry,2026/12/09,10\n"
+            "North-01,000418,001802,V-Dry,2026-12-11,36\n"
+            "North-01,000418,001803,V-Dry,2026-12-07,0\n"
+        ),
+        "items.csv": (
+            "StoreCode,ItemNo,VendorCode,UnitsPerCase,MinimumOrderEA,LeadWeeks,SKU\n"
+            "North-01,000418,V-Dry,12,24,2,Item.000418\n"
+            "North-02,000577,V-Beverage,6,6,1,Item.000577\n"
+            "North-02,000811,V-Dry,12,12,3,Item.000811\n"
+        ),
+        "availability.csv": (
+            "StoreCode,ItemNo,WeekStart,Status\n"
+            "North-01,000418,2026-11-23, AVAILABLE \n"
+            "North-01,000418,2026-11-30, unavailable \n"
+        ),
+    }
+    paths = []
+    for name, content in sources.items():
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8-sig")
+        paths.append(path)
+    return paths
+
+
+def read_csv(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.reader(stream))
+
+
+def test_prepare_seven_inputs_and_reconcile_original_pos_and_po(exports, tmp_path):
+    output = tmp_path / "prepared"
+    raw_po = exports[2].read_bytes()
+    result = prepare_weekly_inputs(*exports, output)
+
+    assert result.review_week == date(2026, 12, 7)
+    assert (result.store_count, result.item_count, result.stock_count, result.availability_count) == (2, 2, 2, 1)
+    assert (result.po_line_count, result.receipt_row_count) == (3, 2)
+    # The two Wednesday lines add to 1,260 EA. Friday's 36 EA is separate.
+    assert result.open_units == result.receipt_units == 1_250 + 10 + 36
+    assert exports[2].read_bytes() == raw_po
+
+    assert {path.name for path in output.iterdir()} == {
+        "sales.csv", "stock.csv", "receipts.csv", "availability.csv", "items.csv", "lead-times.csv", "packs.csv",
+    }
+    assert (output / "receipts.csv").read_bytes().startswith(b"\xef\xbb\xbfsku,expected_date,units")
+    assert read_csv(output / "receipts.csv") == [
+        ["sku", "expected_date", "units"],
+        ["Item.000418", "2026-12-09", "1260"],
+        ["Item.000418", "2026-12-11", "36"],
+    ]
+    assert read_csv(output / "items.csv") == [
+        ["SKU", "StoreCode", "ItemNo", "VendorCode", "UnitsPerCase"],
+        ["Item.000418", "North-01", "000418", "V-Dry", "12"],
+        ["Item.000577", "North-02", "000577", "V-Beverage", "6"],
+    ]
+    assert read_csv(output / "stock.csv")[1] == ["Item.000418", "2026-12-07", "1250", "North-01", "000418"]
+    assert read_csv(output / "sales.csv")[1] == ["Item.000418", "2026-11-23", "1250"]
+    assert read_csv(output / "availability.csv")[1] == ["Item.000418", "2026-11-23", "available"]
+    assert read_csv(output / "lead-times.csv")[1] == ["Item.000418", "2", "North-01", "000418", "V-Dry"]
+    assert read_csv(output / "packs.csv")[1] == ["Item.000418", "12", "24"]
+
+
+@pytest.mark.parametrize(
+    ("index", "before", "after", "message"),
+    [
+        (0, "1,250.00", "12,50.00", r"pos\.csv\), line 3, column 'netsalesea':.*correctly grouped"),
+        (0, "1200", "12.5", r"pos\.csv\), line 5, column 'netsalesea':.*whole units"),
+        (0, "North-01,000418,2026-11-30,1200\n", "",
+         r"pos\.csv\), line 3, column 'weekstart': Add a sales row for Item\.000418 for Monday 2026-11-30"),
+        (1, "12/7/2026", "11/30/2026", r"stock\.csv\), line 3, column 'asof': Supply opening stock for Monday"),
+        (2, "12/9/2026", "12/6/2026", r"open-pos\.csv\), line 2, column 'expecteddate': Reconcile open receipts"),
+        (2, ",001781,", ",=001781,", r"open-pos\.csv\), line 2, column 'ponumber': Use an original PO number"),
+        (2, '1,250.0', '999,999,999', r"open-pos\.csv\), line 2, column 'openea': Confirm the open quantities"),
+        (3, "Item.000577", "item.000418", r"items\.csv\), line 3, column 'sku': Use a different SKU"),
+        (4, " AVAILABLE ", "unknown", r"availability\.csv\), line 2, column 'status': Use available or unavailable"),
+    ],
+)
+def test_prepare_bad_exports_report_original_file_line_and_column(exports, tmp_path, index, before, after, message):
+    source = exports[index]
+    source.write_text(source.read_text(encoding="utf-8-sig").replace(before, after), encoding="utf-8-sig")
+    output = tmp_path / "prepared"
+    with pytest.raises(ValueError, match=message):
+        prepare_weekly_inputs(*exports, output)
+    assert not output.exists()
+
+
+def test_prepare_can_refresh_and_keeps_previous_files_when_replacement_fails(exports, tmp_path, monkeypatch):
+    output = tmp_path / "prepared"
+    prepare_weekly_inputs(*exports, output)
+    previous = {path.name: path.read_bytes() for path in output.iterdir()}
+    sales = exports[0]
+    sales.write_text(sales.read_text(encoding="utf-8-sig").replace("1200", "1251"), encoding="utf-8")
+    replace = Path.replace
+
+    def fail_stock_replacement(path, target):
+        if path.name == "stock.csv":
+            raise OSError("Stock file is open in another app.")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_stock_replacement)
+        with pytest.raises(OSError, match="Stock file is open"):
+            prepare_weekly_inputs(*exports, output)
+    assert {path.name: path.read_bytes() for path in output.iterdir()} == previous
+    prepare_weekly_inputs(*exports, output)
+    assert "1251" == read_csv(output / "sales.csv")[2][2]
+    assert (output / "stock.csv").read_bytes() == previous["stock.csv"]
+
+
+def test_prepare_header_only_po_ledger_still_writes_receipts_schema(exports, tmp_path):
+    po = exports[2]
+    header = po.read_text(encoding="utf-8-sig").splitlines()[0]
+    po.write_text(header + "\n", encoding="utf-8")
+    output = tmp_path / "prepared"
+    result = prepare_weekly_inputs(*exports, output)
+    assert result.po_line_count == result.receipt_row_count == result.open_units == result.receipt_units == 0
+    assert read_csv(output / "receipts.csv") == [["sku", "expected_date", "units"]]
+
+
+def test_prepare_keeps_open_po_due_on_review_monday(exports, tmp_path):
+    po = exports[2]
+    po.write_text(po.read_text(encoding="utf-8-sig").replace("001803,V-Dry,2026-12-07,0", "001803,V-Dry,2026-12-07,48"),
+                  encoding="utf-8-sig")
+    output = tmp_path / "prepared"
+    result = prepare_weekly_inputs(*exports, output)
+    assert (result.po_line_count, result.receipt_row_count, result.receipt_units) == (4, 3, 1_250 + 10 + 36 + 48)
+    assert read_csv(output / "receipts.csv")[1] == ["Item.000418", "2026-12-07", "48"]
+
+
+def test_prepare_cli_prints_coverage_and_reconciliation_before_the_path(exports, tmp_path, capsys):
+    output = tmp_path / "prepared"
+    arguments = ["prepare-weekly-inputs"]
+    for flag, path in zip(("--pos", "--stock", "--open-pos", "--item-master", "--availability"), exports):
+        arguments.extend((flag, str(path)))
+    main([*arguments, "--output", str(output)])
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Prepared 2 store-item pairs across 2 stores for 2026-12-07.",
+        "Coverage: 2 with stock counts. 1 with availability records.",
+        "Open POs: 3 lines and 1296 EA in, 2 receipt rows and 1296 EA out.",
+        f"Wrote 7 planning CSVs to {output}.",
+    ]

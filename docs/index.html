@@ -616,6 +616,13 @@ function date(value, formatter = fullDate) {
   return value && Number.isFinite(parsed.getTime()) ? formatter.format(parsed) : dash;
 }
 
+function receiptCutoff(end) {
+  const start = summary.calendar_receipts
+    ? `from the ${summary.forecast_week} review onward`
+    : `strictly after the ${summary.forecast_week} review`;
+  return `Count receipts due ${start} and before ${end}.`;
+}
+
 function utcInstant(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|\+00:00)$/.test(value)) return NaN;
   const utc = value.replace("+00:00", "Z");
@@ -914,7 +921,7 @@ function renderProduct() {
   }
   if (!product) return;
   if (summary.sku_lead_times) {
-    write("inbound-rule", `Lead time ${format(product.lead_weeks)} wk, protection ${format(product.protection_weeks)} wk. Count receipts due strictly after the ${summary.forecast_week} review and before ${product.protection_end_exclusive}.`);
+    write("inbound-rule", `Lead time ${format(product.lead_weeks)} wk, protection ${format(product.protection_weeks)} wk. ${receiptCutoff(product.protection_end_exclusive)}`);
   }
   write("product-id", `SKU ${product.sku}`);
   write("product-name", product.description || product.sku);
@@ -1070,7 +1077,7 @@ if (skus.length) {
   if (!summary.sku_lead_times) {
     const protection = summary.lead_weeks + summary.review_weeks;
     const cutoff = summary.forecast_week && summary.protection_end_exclusive
-      ? `Count receipts due strictly after the ${summary.forecast_week} review and before ${summary.protection_end_exclusive}.`
+      ? receiptCutoff(summary.protection_end_exclusive)
       : Number.isFinite(protection) ? `Count only inbound due within ${protection} weeks.` : "Count only eligible inbound.";
     write("inbound-rule", cutoff);
   }

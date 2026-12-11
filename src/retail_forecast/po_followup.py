@@ -13,6 +13,7 @@ STORE = "store"
 ITEM = "item number"
 REVIEW = "review week"
 FIRST_GAP = "first shortage week"
+FIRST_DATE = "first shortage date"
 GAP_UNITS = "short in first shortage week (units)"
 NEXT_RECEIPT = "next open receipt"
 NEW_ORDER_DUE = "new order due"
@@ -33,11 +34,18 @@ def _header_error(frame, column, message):
     raise ValueError(f"{location}, line {line}, column {column!r}: {message}")
 
 
+def _arrival_dates(values):
+    dates = _calendar_dates(values, common_dates=True)
+    _validate_csv_column(values, dates.isna(), "Use YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY.")
+    return dates
+
+
 def _read_shortages(path):
-    optional = (STORE, ITEM, FIRST_GAP, GAP_UNITS, NEXT_RECEIPT, NEW_ORDER_DUE, *PLAN_METADATA)
+    optional = (STORE, ITEM, FIRST_GAP, FIRST_DATE, GAP_UNITS, NEXT_RECEIPT, NEW_ORDER_DUE, *PLAN_METADATA)
     frame = read_csv_fields(path, ("sku", REVIEW), "Lead time plan", optional_fields=optional)
+    dated = FIRST_DATE in frame
     if frame.empty:
-        return [], []
+        return [], [], dated
 
     reviews = _monday_dates(frame[REVIEW], common_dates=True)
     review = reviews.iloc[0].date().isoformat()
@@ -50,7 +58,7 @@ def _read_shortages(path):
             if values.iloc[0]:
                 metadata.append((label, values.iloc[0]))
     if FIRST_GAP not in frame and GAP_UNITS not in frame:
-        return metadata, []
+        return metadata, [], dated
     for column in (FIRST_GAP, GAP_UNITS):
         if column not in frame:
             _header_error(frame, column, "Use the first shortage week and its unit count from the same lead time plan.")
@@ -59,15 +67,20 @@ def _read_shortages(path):
     have_gap = first_weeks.ne("")
     weeks = _monday_dates(frame[FIRST_GAP].where(have_gap, review), common_dates=True)
     _validate_csv_column(frame[FIRST_GAP], weeks.lt(reviews), "Use a shortage week on or after the review week.")
+    first_dates = weeks
+    if dated:
+        first_dates = _arrival_dates(frame[FIRST_DATE].where(have_gap, review))
+        _validate_csv_column(frame[FIRST_DATE], first_dates.lt(weeks) | first_dates.ge(weeks + timedelta(days=7)),
+                             "Use a shortage date within its first shortage week.")
     counts = _unit_counts(frame[GAP_UNITS].where(frame[GAP_UNITS].str.strip().ne(""), "0"))
     _validate_csv_column(frame[GAP_UNITS], counts.gt(0).ne(have_gap),
                          "Fill in a first shortage week and positive units together, or leave both blank.")
     actionable = have_gap
     if NEW_ORDER_DUE in frame:
         arrivals = _monday_dates(frame[NEW_ORDER_DUE].where(have_gap, review), common_dates=True)
-        actionable = have_gap & weeks.lt(arrivals)
+        actionable = have_gap & first_dates.lt(arrivals)
     if not actionable.any():
-        return metadata, []
+        return metadata, [], dated
     for key in (STORE, ITEM):
         if key not in frame:
             _header_error(frame, key, "Add StoreCode and ItemNo to the lead time input and rerun the forecast.")
@@ -82,18 +95,24 @@ def _read_shortages(path):
     next_receipts = [""] * int(actionable.sum())
     if NEXT_RECEIPT in frame:
         have_receipt = frame[NEXT_RECEIPT].str.strip().ne("")
-        receipts = _monday_dates(frame[NEXT_RECEIPT].where(have_receipt, review), common_dates=True)
-        _validate_csv_column(frame[NEXT_RECEIPT], actionable & have_receipt & receipts.le(weeks),
-                             "Use the next booked receipt week after the first shortage.")
+        receipt_values = frame[NEXT_RECEIPT].where(have_receipt, review)
+        receipts = _arrival_dates(receipt_values) if dated else _monday_dates(receipt_values, common_dates=True)
+        timing = "date" if dated else "week"
+        _validate_csv_column(frame[NEXT_RECEIPT], actionable & have_receipt & receipts.le(first_dates),
+                             f"Use the next booked receipt {timing} after the first shortage.")
         next_receipts = receipts.dt.strftime("%Y-%m-%d").where(have_receipt, "").loc[actionable]
-    return metadata, list(zip(keys.loc[actionable, STORE], keys.loc[actionable, ITEM],
-                              weeks.loc[actionable].dt.strftime("%Y-%m-%d"), counts.loc[actionable], next_receipts))
+    shortages = list(zip(keys.loc[actionable, STORE], keys.loc[actionable, ITEM],
+                         weeks.loc[actionable].dt.strftime("%Y-%m-%d"),
+                         first_dates.loc[actionable].dt.strftime("%Y-%m-%d"),
+                         counts.loc[actionable], next_receipts))
+    return metadata, shortages, dated
 
 
-def _read_open_pos(path):
+def _read_open_pos(path, dated):
     keys = ("storecode", "itemno", "ponumber", "vendorcode")
     frame = read_csv_fields(path, (*keys, "openea"), "Open PO ledger",
-                            optional_fields=("expectedweek", "expecteddate"), compact_headers=True)
+                            optional_fields=("expectedweek", "expecteddate"), compact_headers=True,
+                            skip_empty_records=True)
     date_columns = [name for name in ("expectedweek", "expecteddate") if name in frame]
     if len(date_columns) != 1:
         _header_error(frame, "expectedweek", "Supply one arrival column named ExpectedWeek or ExpectedDate.")
@@ -102,38 +121,34 @@ def _read_open_pos(path):
         _validate_csv_column(frame[column], ~key.str.fullmatch(SOURCE_KEY),
                              "Use a nonblank identifier on one line, beginning with a letter or digit.")
         frame[column] = key
-    original_dates = frame[date_columns[0]]
-    dates = _calendar_dates(original_dates, common_dates=True)
-    _validate_csv_column(original_dates, dates.isna(), "Use YYYY-MM-DD, YYYY/MM/DD or MM/DD/YYYY for the arrival date.")
-    counts = _unit_counts(frame["openea"])
+    dates = _arrival_dates(frame[date_columns[0]])
+    counts = _unit_counts(frame["openea"].str.strip().str.replace(r"\.0+$", "", regex=True))
     by_receipt = defaultdict(list)
-    latest_week = {}
+    latest_receipt = {}
     source_keys = frame[list(keys)].itertuples(index=False, name=None)
     for (store, item, po, supplier), expected, units in zip(source_keys, dates, counts):
         if units:
             day = expected.date()
-            week = (day - timedelta(days=day.weekday())).isoformat()
-            by_receipt[store, item, week].append((supplier, po, day.isoformat(), units))
-            latest_week[store, item] = max(week, latest_week.get((store, item), ""))
-    return by_receipt, latest_week
+            period = day if dated else day - timedelta(days=day.weekday())
+            key = period.isoformat()
+            by_receipt[store, item, key].append((supplier, po, day.isoformat(), units))
+            latest_receipt[store, item] = max(key, latest_receipt.get((store, item), ""))
+    return by_receipt, latest_receipt
 
 
 def write_po_followup(shortages_path: Path, open_pos_path: Path, output: Path) -> tuple[int, int]:
     """Write a buyer's supplier follow-up list and count matched lines and unmatched gaps."""
-    destination = output.resolve()
-    if destination in (shortages_path.resolve(), open_pos_path.resolve()) or ".runs" in destination.parent.parts:
-        raise ValueError("Choose a follow-up output outside the batch generation and input files.")
-    batch, shortages = _read_shortages(shortages_path)
-    open_pos, latest_week = _read_open_pos(open_pos_path)
+    batch, shortages, dated = _read_shortages(shortages_path)
+    open_pos, latest_receipt = _read_open_pos(open_pos_path, dated)
     matched = []
     unmatched = []
-    for store, item, first_week, shortage, next_week in shortages:
-        receipts = open_pos.get((store, item, next_week), ())
+    for store, item, first_week, first_date, shortage, next_receipt in shortages:
+        receipts = open_pos.get((store, item, next_receipt), ())
         if receipts:
             matched.extend((supplier, store, item, "Chase PO", first_week, shortage, po, date, units)
                            for supplier, po, date, units in receipts)
         else:
-            unexplained = next_week or latest_week.get((store, item), "") > first_week
+            unexplained = next_receipt or latest_receipt.get((store, item), "") > first_date
             action = "Check PO ledger" if unexplained else "No open PO"
             unmatched.append(("", store, item, action, first_week, shortage, "", "", ""))
     rows = []
@@ -155,8 +170,9 @@ def write_po_followup(shortages_path: Path, open_pos_path: Path, output: Path) -
         *batch,
         ("Units", "Each (EA)"),
         ("Shortages shown", "Before the new order is due, when its date is supplied."),
-        ("Match rule", "Next booked receipt week for the same store and item. Show the shortage quantity on the first row."),
+        ("Match rule", f"Next booked receipt {'date' if dated else 'week'} for the same store and item. "
+         "Show the shortage quantity on the first row."),
         ("Retail forecast version", __version__),
     ]
-    write_handoff_file(output, metadata, headers, rows)
+    write_handoff_file(output, metadata, headers, rows, input_paths=(shortages_path, open_pos_path))
     return len(matched), len(unmatched)
